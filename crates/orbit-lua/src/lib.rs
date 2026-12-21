@@ -191,6 +191,17 @@ impl Runtime {
         r.map_err(|e| lua_error_text(&e))
     }
 
+    /// Runs `f` as one command: one undo step, hooks fired afterwards.
+    pub fn as_command<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.enter();
+        let r = f();
+        if let Ok(mut ed) = self.editor.try_borrow_mut() {
+            ed.finish_command();
+        }
+        self.leave();
+        r
+    }
+
     fn enter(&self) {
         let d = self.depth.get();
         self.depth.set(d + 1);

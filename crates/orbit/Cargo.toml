@@ -9,3 +9,6 @@ repository.workspace = true
 orbit-core.workspace = true
 orbit-lua.workspace = true
 orbit-tui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+interprocess.workspace = true
