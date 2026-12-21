@@ -1,5 +1,46 @@
 # Orbit progress
 
+## Morning briefing for Sam
+
+**What M1 is.** A working modal editor: Helix keys and selection model,
+multiple cursors, tree-sitter colours (Rust, Lua, Python, TOML, JSON,
+Markdown incl. code blocks), 37 themes including `terminal` (uses your
+terminal's own colours), splits and nested floats, fuzzy file/buffer/theme
+pickers, which-key panel, cursor trail, mouse, system clipboard, an undo
+tree (`:earlier 10m`), Lua config and plugins, and a JSON-RPC socket with
+`orbit ctl` so scripts and agents can drive it. Crashes save unsaved work
+(`:recover`). Two opus reviews (bugs, security) and one cleanup review are
+applied; CI is green on Linux, macOS and Windows.
+
+**Try it (about 3 minutes to build):**
+
+```sh
+git clone https://github.com/lubabs770/orbit && cd orbit
+cargo build --release
+./target/release/orbit README.md      # then: <space> and wait, <space>t, :q
+```
+
+Guide: docs/user-guide.md. Example plugins: examples/.
+
+**Waiting on you:**
+
+1. **Default theme.** Currently `terminal`. Pick any of the 37 (`<space>t`
+   previews them live).
+2. **M2, the shell merge.** 8 decisions in
+   docs/superpowers/specs/M2-proposal.md, each with my recommendation. The
+   big three: `!` runs the line/selection as a command with output streamed
+   in below; `|` pipes and replaces like Helix; one-shot shells but each
+   buffer remembers its own working folder. Say "go with the
+   recommendations" or change any of them.
+3. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
+   release with Linux, macOS and Windows archives. Packaging steps
+   (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
+   repo needs creating on your personal account.
+
+Nothing was tagged, released or published, and no M2 code exists.
+
+---
+
 Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 
 ## Done
@@ -37,7 +78,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - packaging/: packaging guide + Homebrew formula template (unpublished)
 
 ## Doing
-- Batch 3: trim-on-save test, over-engineering review (opus, running), CI deny/audit/MSRV, packaging drafts, morning briefing
+- Nothing. All batches done; waiting for Sam.
 
 ## Next (follow-ups, none blocking)
 - SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
