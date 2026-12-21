@@ -228,6 +228,45 @@ pub fn first_nonblank(text: RopeSlice, line: usize) -> usize {
 }
 
 /// Number of lines, not counting an empty last line after a final newline.
+/// Display width of one grapheme starting at display column `x`.
+fn grapheme_cols(g: &str, x: usize, tab: usize) -> usize {
+    if g == "\t" {
+        tab.max(1) - x % tab.max(1)
+    } else {
+        unicode_width::UnicodeWidthStr::width(g).max(1)
+    }
+}
+
+/// Display column of char `pos` within its line (tabs and wide chars
+/// counted by width, as the screen shows them).
+pub fn display_col(text: RopeSlice, pos: usize, tab: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    let pos = pos.min(text.len_chars());
+    let start = text.line_to_char(text.char_to_line(pos));
+    let s = text.slice(start..pos).to_string();
+    s.graphemes(true)
+        .fold(0, |x, g| x + grapheme_cols(g, x, tab))
+}
+
+/// Char index at display column `col` of `line`, clamped to the line end.
+pub fn char_at_col(text: RopeSlice, line: usize, col: usize, tab: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    let line = line.min(line_count(text).saturating_sub(1));
+    let start = text.line_to_char(line);
+    let end = line_end(text, line);
+    let s = text.slice(start..end).to_string();
+    let (mut x, mut c) = (0usize, start);
+    for g in s.graphemes(true) {
+        let w = grapheme_cols(g, x, tab);
+        if col < x + w {
+            return c;
+        }
+        x += w;
+        c += g.chars().count();
+    }
+    end
+}
+
 pub fn line_count(text: RopeSlice) -> usize {
     let n = text.len_lines();
     if n > 1 && text.line(n - 1).len_chars() == 0 {

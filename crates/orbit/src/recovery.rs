@@ -102,15 +102,19 @@ pub fn clear(dir: &Path) -> std::io::Result<()> {
 
 thread_local! {
     static EDITOR: RefCell<Option<Weak<RefCell<Editor>>>> = const { RefCell::new(None) };
+    /// Set once this panic's buffers were saved, so they're saved once.
+    static SAVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Restores the terminal on panic and saves unsaved buffers. `restore` puts
-/// the terminal back; it must not panic.
-pub fn install_panic_hook(editor: Weak<RefCell<Editor>>, restore: fn()) {
-    EDITOR.with(|e| *e.borrow_mut() = Some(editor));
+/// Installs a panic hook that restores the terminal first (`restore` must
+/// not panic), then tries to save unsaved buffers. Call as early as
+/// possible; attach the editor later with [`watch_editor`].
+pub fn install_panic_hook(restore: fn()) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore();
+        // Fails while the editor is borrowed (a panic inside a command);
+        // `save_after_unwind` covers that case once the borrow is gone.
         let saved = EDITOR.try_with(|e| {
             let weak = e.try_borrow().ok()?.clone()?;
             let ed = weak.upgrade()?;
@@ -119,14 +123,35 @@ pub fn install_panic_hook(editor: Weak<RefCell<Editor>>, restore: fn()) {
         });
         previous(info);
         if let Ok(Some(n)) = saved {
-            if n > 0 {
-                eprintln!(
-                    "orbit: saved {n} unsaved buffer(s) to {}; run :recover next time",
-                    recovery_dir().display()
-                );
-            }
+            let _ = SAVED.try_with(|s| s.set(true));
+            report(n);
         }
     }));
+}
+
+pub fn watch_editor(editor: Weak<RefCell<Editor>>) {
+    EDITOR.with(|e| *e.borrow_mut() = Some(editor));
+}
+
+/// After catching a panic: saves buffers unless the hook already did.
+pub fn save_after_unwind(editor: &RefCell<Editor>) {
+    if SAVED.with(|s| s.get()) {
+        return;
+    }
+    if let Ok(ed) = editor.try_borrow() {
+        if let Ok(n) = write_recovery(&ed, &recovery_dir()) {
+            report(n);
+        }
+    }
+}
+
+fn report(n: usize) {
+    if n > 0 {
+        eprintln!(
+            "orbit: saved {n} unsaved buffer(s) to {}; run :recover next time",
+            recovery_dir().display()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -163,5 +188,28 @@ mod tests {
             .any(|b| b.text == "Xabc" && b.modified));
         clear(&dir).unwrap();
         assert!(list(&dir).is_empty());
+    }
+
+    #[test]
+    fn panic_while_borrowed_still_saves_after_unwind() {
+        let dir = recovery_dir();
+        let before = list(&dir).len();
+        let ed = std::rc::Rc::new(RefCell::new(orbit_core::testing::editor("#[a|]#")));
+        ed.borrow_mut().insert_text("unsaved");
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = ed.borrow_mut();
+            panic!("inside a command");
+        }));
+        assert!(r.is_err());
+        save_after_unwind(&ed);
+        let after = list(&dir);
+        assert_eq!(after.len(), before + 1);
+        // clean up only what this test wrote
+        let newest = after
+            .iter()
+            .max_by_key(|(p, _)| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+            .unwrap();
+        let _ = std::fs::remove_file(&newest.0);
+        let _ = std::fs::remove_file(newest.0.with_extension("orbit-path"));
     }
 }

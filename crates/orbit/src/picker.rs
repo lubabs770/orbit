@@ -134,20 +134,30 @@ fn fzf_filter(items: &[String], query: &str) -> Result<Vec<usize>, String> {
 }
 
 /// Files under `root`, respecting .gitignore, hidden files skipped.
-pub fn list_files(root: &std::path::Path, cap: usize) -> Vec<String> {
+/// Stops at `cap` files or after `budget`; the bool says it stopped early.
+// ponytail: walks on the main thread with a time budget; stream from a
+// thread over the wake channel if big trees need full listings.
+pub fn list_files(
+    root: &std::path::Path,
+    cap: usize,
+    budget: std::time::Duration,
+) -> (Vec<String>, bool) {
+    let start = std::time::Instant::now();
     let mut out = Vec::new();
+    let mut truncated = false;
     for entry in ignore::WalkBuilder::new(root).build().flatten() {
+        if out.len() >= cap || start.elapsed() > budget {
+            truncated = true;
+            break;
+        }
         if entry.file_type().is_some_and(|t| t.is_file()) {
             if let Ok(rel) = entry.path().strip_prefix(root) {
                 out.push(rel.to_string_lossy().into_owned());
             }
-            if out.len() >= cap {
-                break;
-            }
         }
     }
     out.sort();
-    out
+    (out, truncated)
 }
 
 #[cfg(test)]
@@ -173,6 +183,16 @@ mod tests {
         p.refilter(&PickerBackend::Nucleo);
         assert_eq!(p.items[p.current().unwrap()], "main.rs");
         assert!(!p.matches.iter().any(|i| p.items[*i] == "README.md"));
+    }
+
+    #[test]
+    fn list_files_respects_cap() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (files, truncated) = list_files(root, 2, std::time::Duration::from_secs(5));
+        assert_eq!(files.len(), 2);
+        assert!(truncated);
+        let (files, truncated) = list_files(root, 10_000, std::time::Duration::from_secs(5));
+        assert!(!truncated && files.iter().any(|f| f == "Cargo.toml"));
     }
 
     #[test]

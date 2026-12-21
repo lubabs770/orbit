@@ -153,3 +153,27 @@ fn selections_are_byte_offsets() {
     .unwrap();
     assert_eq!(state(&rt.editor.borrow()), "#[é|]#a");
 }
+
+#[test]
+fn runaway_lua_is_stopped() {
+    let rt = rt("#[a|]#");
+    let t = std::time::Instant::now();
+    let e = rt.exec("while true do end", "t").unwrap_err();
+    assert!(e.contains("ran too long"), "{e}");
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    // JIT-compiled loop body with work in it
+    let e = rt
+        .exec("local x = 0 while true do x = x + 1 end", "t")
+        .unwrap_err();
+    assert!(e.contains("ran too long"), "{e}");
+    // the editor still works afterwards
+    rt.exec("orbit.message('alive')", "t").unwrap();
+    // a stuck statusline segment shows ! instead of freezing the frame
+    rt.exec(
+        "orbit.statusline.left = { function() while true do end end }",
+        "t",
+    )
+    .unwrap();
+    let view = rt.editor.borrow().focus;
+    assert_eq!(rt.statusline(view).0[0].text, "!");
+}

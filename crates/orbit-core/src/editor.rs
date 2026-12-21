@@ -846,6 +846,8 @@ impl Editor {
     }
 
     /// Scrolls the focused view so the primary cursor stays visible.
+    /// Scrolls `view` so its primary cursor is visible. `area` is the text
+    /// area (no gutter); horizontal scroll is in display columns.
     pub fn ensure_cursor_visible(&mut self, view: ViewId, area: Rect) {
         let Some(v) = self.views.get(&view) else {
             return;
@@ -853,7 +855,8 @@ impl Editor {
         let text = &self.buffers[&v.buffer].text;
         let cursor = v.selection.primary().cursor(text.slice(..));
         let line = text.char_to_line(cursor.min(text.len_chars()));
-        let col = cursor - text.line_to_char(line);
+        let col =
+            crate::movement::display_col(text.slice(..), cursor, self.options.tab_width as usize);
         let h = area.h as usize;
         let off = (self.options.scrolloff as usize).min(h.saturating_sub(1) / 2);
         let v = self.views.get_mut(&view).unwrap();

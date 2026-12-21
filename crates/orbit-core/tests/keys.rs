@@ -316,3 +316,21 @@ fn undo_to_saved_text_clears_modified() {
     assert!(ed.buffer().modified);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn horizontal_scroll_uses_display_columns() {
+    let mut ed = editor(&format!("{}#[x|]#", "\t".repeat(40)));
+    let view = ed.focus;
+    ed.ensure_cursor_visible(
+        view,
+        orbit_core::Rect {
+            x: 0,
+            y: 0,
+            w: 80,
+            h: 10,
+        },
+    );
+    let scroll = ed.views[&view].scroll.1;
+    // 40 tabs at width 4 put x at display column 160
+    assert!(scroll > 80 && scroll <= 160, "scroll {scroll}");
+}

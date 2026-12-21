@@ -269,6 +269,9 @@ fn draw_status(buf: &mut Buffer, r: Rect, f: &Frame, base: Style) {
 }
 
 fn draw_picker(buf: &mut Buffer, edit: Rect, pk: &PickerView, th: &Theme, base: Style) {
+    if edit.width < 8 || edit.height < 4 {
+        return; // too small to show anything useful
+    }
     let w = (edit.width * 6 / 10).max(20).min(edit.width);
     let h = (edit.height * 6 / 10).max(6).min(edit.height);
     let r = Rect::new(
@@ -317,7 +320,7 @@ fn draw_picker(buf: &mut Buffer, edit: Rect, pk: &PickerView, th: &Theme, base: 
         let y = r.y + 2 + (i - first) as u16;
         let s = if i == pk.selected { sel } else { st };
         if i == pk.selected {
-            fill(buf, Rect::new(r.x + 1, y, r.width - 2, 1), s);
+            fill(buf, Rect::new(r.x + 1, y, r.width.saturating_sub(2), 1), s);
         }
         text(buf, r.x + 2, y, max, item, s);
     }
@@ -616,6 +619,31 @@ mod tests {
         let buf = render(&ed, 12, 3, None);
         // gutter is 3 columns (" 1 "), 👍 takes 2, so x is at column 5
         assert_eq!(buf.cell((5, 0)).unwrap().symbol(), "x", "{:?}", r[0]);
+    }
+
+    #[test]
+    fn tiny_terminals_do_not_panic() {
+        let ed = editor("#[a|]#bc\ndef");
+        let pk = PickerView {
+            title: "files".into(),
+            query: "q".into(),
+            items: vec!["x".into()],
+            selected: 0,
+            total: 1,
+        };
+        for (w, h) in [(1, 1), (1, 5), (2, 2), (5, 1), (0, 0), (3, 3)] {
+            let area = Rect::new(0, 0, w, h);
+            let mut buf = Buffer::empty(area);
+            let f = Frame {
+                editor: &ed,
+                statusline: (vec![(" NOR ".into(), None)], vec![("1:1".into(), None)]),
+                which_key: Some(vec![("f".into(), "files".into())]),
+                picker: Some(&pk),
+                trail: None,
+                now: Instant::now(),
+            };
+            draw(&mut buf, area, &f);
+        }
     }
 
     #[test]

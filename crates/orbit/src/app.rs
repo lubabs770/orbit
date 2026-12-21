@@ -155,6 +155,17 @@ impl App {
 
     /// Pasted text goes in at every cursor as one undo step.
     pub fn paste(&self, text: &str) {
+        let one_line: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        if self.host.borrow().picker.is_some() {
+            for c in one_line.chars() {
+                self.picker_key(Key::char(c));
+            }
+            return;
+        }
+        if let Some(p) = self.rt.editor.borrow_mut().prompt.as_mut() {
+            p.input.push_str(&one_line);
+            return;
+        }
         self.rt
             .as_command(|| self.rt.editor.borrow_mut().insert_text(text));
     }
@@ -281,29 +292,9 @@ impl App {
     }
 }
 
-/// Char index for a display column on a line (tabs and wide chars count
-/// as their width; past the end clamps to the line end).
+/// Char index for a display column on a line.
 pub fn char_at(text: &orbit_core::Rope, line: usize, col: usize, tab: usize) -> usize {
-    use unicode_segmentation::UnicodeSegmentation;
-    let t = text.slice(..);
-    let line = line.min(orbit_core::movement::line_count(t).saturating_sub(1));
-    let start = t.line_to_char(line);
-    let end = orbit_core::movement::line_end(t, line);
-    let s = t.slice(start..end).to_string();
-    let (mut x, mut c) = (0usize, start);
-    for g in s.graphemes(true) {
-        let w = if g == "\t" {
-            tab.max(1) - x % tab.max(1)
-        } else {
-            unicode_width::UnicodeWidthStr::width(g).max(1)
-        };
-        if col < x + w {
-            return c;
-        }
-        x += w;
-        c += g.chars().count();
-    }
-    end
+    orbit_core::movement::char_at_col(text.slice(..), line, col, tab)
 }
 
 fn run_host(
@@ -348,7 +339,14 @@ fn run_host(
         }
         "picker.files" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-            let files = list_files(&cwd, 50_000);
+            let (files, truncated) =
+                list_files(&cwd, 50_000, std::time::Duration::from_millis(400));
+            if truncated {
+                rt.editor.borrow_mut().info(format!(
+                    "showing the first {} files (folder is large)",
+                    files.len()
+                ));
+            }
             host.borrow_mut().picker = Some(Picker::new(PickerKind::Files, "files", files));
             Ok(())
         }
@@ -437,6 +435,22 @@ mod tests {
         assert_eq!(app.rt.editor.borrow().text().to_string(), "Xab\nXcd\n");
         feed(&app, "u");
         assert_eq!(app.rt.editor.borrow().text().to_string(), "ab\ncd\n");
+    }
+
+    #[test]
+    fn paste_goes_to_prompt_and_picker() {
+        let app = app();
+        feed(&app, ":open ");
+        app.paste("/tmp/x\n");
+        assert_eq!(
+            app.rt.editor.borrow().prompt.as_ref().unwrap().input,
+            "open /tmp/x"
+        );
+        assert!(!app.rt.editor.borrow().buffer().modified);
+        feed(&app, "<esc><space>t");
+        app.paste("gruv");
+        assert_eq!(app.host.borrow().picker.as_ref().unwrap().query, "gruv");
+        assert_eq!(app.rt.editor.borrow().theme.name, "gruvbox");
     }
 
     #[test]

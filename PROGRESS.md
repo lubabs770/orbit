@@ -21,11 +21,13 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Smoke run (2026-12-21, own Rex tab, `orbit --clean demo.rs`): renders file + gutter + statusline; `wd` deletes `fn `; `u` restores; `<space>` which-key after delay; `<space>t` theme picker filters + previews gruvbox; `:vs` split with separator; `:q` refuses unsaved; `:q!` exits and restores the terminal; socket file cleaned up
 - `[+]` clears when undo returns to the saved revision; `:w <path>` turns on syntax for scratch buffers
 - Task 13: release workflow (draft release on `v*` tags; no tag pushed), README
+- Final opus whole-branch review: 9 findings, all fixed — crash save now works when a command panics mid-borrow (catch_unwind), runaway Lua stopped after 2 s (instruction hook; JIT off so it fires), paste goes to the prompt/picker, palette query waits for DA1 (no stray keys over SSH), saves write through symlinks with a 0600 temp file, terminal restored on every startup error path, horizontal scroll by display columns, tiny-terminal panics, file picker walk time-capped
 
 ## Doing
-- Final opus whole-branch review (running)
+- M1 hardening: perf on 50k lines, dogfooding, clipboard, more themes, markdown
 
 ## Next
+- Follow-up: SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
 
 ## Decisions taken for Sam (open items, sensible defaults)
 - Default shipped theme: `terminal` until Sam picks one.
@@ -33,6 +35,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - M1 ships 4 ported Helix themes; bulk port is a follow-up.
 - Lua picker backends cut from M1 (opus: per-keystroke sync Lua, undefined shape); nucleo + fzf only.
 - Socket protection on Unix: private 0700 folder (macOS can't set socket file modes).
+- LuaJIT's JIT compiler is off so runaway-loop protection works (interpreter is fast enough for config).
 - Lua offsets are bytes, not chars (matches Lua strings).
 - Markdown highlighting cut from M1 (needs the inline grammar); follow-up.
 

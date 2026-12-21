@@ -48,8 +48,9 @@ fn rgb(s: &str) -> Option<(u8, u8, u8)> {
 }
 
 /// Queries the controlling terminal. Call with raw mode on and before any
-/// thread reads input. Returns `None` on Windows, on timeout, or when the
-/// terminal doesn't answer.
+/// thread reads input. Waits for the terminal's DA1 reply (at most 1 s, or
+/// `timeout` if longer). Returns `None` on Windows or when the terminal
+/// doesn't report its colours.
 pub fn query(timeout: Duration) -> Option<TermPalette> {
     #[cfg(unix)]
     {
@@ -102,7 +103,10 @@ mod unix {
         q.push_str("\x1b]10;?\x07\x1b]11;?\x07\x1b[c");
         tty.write_all(q.as_bytes()).ok()?;
         tty.flush().ok()?;
-        let deadline = Instant::now() + timeout;
+        // Stop at the DA1 reply, which ends every answer. Waiting for it
+        // (rather than stopping at `timeout`) keeps slow replies over SSH
+        // from arriving later as keystrokes. `timeout` is the floor.
+        let deadline = Instant::now() + timeout.max(Duration::from_secs(1));
         let mut got = Vec::new();
         let mut buf = [0u8; 1024];
         while Instant::now() < deadline {

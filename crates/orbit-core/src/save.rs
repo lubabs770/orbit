@@ -6,6 +6,9 @@ use std::path::Path;
 use ropey::Rope;
 
 pub fn atomic_write(path: &Path, text: &Rope) -> std::io::Result<()> {
+    // Write through symlinks (dotfile setups) instead of replacing them.
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = resolved.as_path();
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
@@ -16,7 +19,16 @@ pub fn atomic_write(path: &Path, text: &Rope) -> std::io::Result<()> {
         .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.orbit-tmp-{}", std::process::id()));
     let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            // private until the original's permissions are copied over
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = opts.open(&tmp)?;
         for chunk in text.chunks() {
             f.write_all(chunk.as_bytes())?;
         }
@@ -69,6 +81,22 @@ mod tests {
         );
         let leftovers = std::fs::read_dir(&d).unwrap().count();
         assert_eq!(leftovers, 1, "no temp file left behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_through_symlink_keeps_link() {
+        let d = tmpdir("link");
+        let real = d.join("real.txt");
+        let link = d.join("link.txt");
+        std::fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        atomic_write(&link, &Rope::from_str("new")).unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[cfg(unix)]

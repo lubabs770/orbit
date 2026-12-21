@@ -27,7 +27,14 @@ pub struct Runtime {
     /// Events already shown to Lua hooks, kept for socket subscribers.
     event_log: RefCell<Vec<EditorEvent>>,
     me: RefCell<std::rc::Weak<Runtime>>,
+    /// Lua running past this instant is stopped with an error.
+    deadline: Rc<Cell<Option<std::time::Instant>>>,
 }
+
+/// How long one command (with its hooks) may run Lua before it is stopped.
+pub const COMMAND_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// The same for one statusline render.
+pub const STATUSLINE_LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
 
 const REG: &str = "__orbit";
 
@@ -41,8 +48,26 @@ impl Runtime {
             host: RefCell::new(None),
             event_log: RefCell::new(Vec::new()),
             me: RefCell::new(std::rc::Weak::new()),
+            deadline: Rc::new(Cell::new(None)),
         });
         *rt.me.borrow_mut() = Rc::downgrade(&rt);
+        // ponytail: JIT off so the instruction hook below can stop runaway
+        // loops (LuaJIT skips hooks in compiled traces). The interpreter is
+        // plenty for config and glue; revisit if a plugin needs the JIT.
+        rt.lua.load("if jit then jit.off() end").exec()?;
+        {
+            // Stop runaway Lua (`while true do end`) instead of freezing.
+            let deadline = rt.deadline.clone();
+            rt.lua.set_hook(
+                mlua::HookTriggers::new().every_nth_instruction(10_000),
+                move |_, _| match deadline.get() {
+                    Some(d) if std::time::Instant::now() > d => Err(mlua::Error::runtime(
+                        "stopped: Lua ran too long (infinite loop?)",
+                    )),
+                    _ => Ok(mlua::VmState::Continue),
+                },
+            )?;
+        }
         let reg = rt.lua.create_table()?;
         reg.set("cmds", rt.lua.create_table()?)?;
         reg.set("hooks", rt.lua.create_table()?)?;
@@ -206,6 +231,8 @@ impl Runtime {
         let d = self.depth.get();
         self.depth.set(d + 1);
         if d == 0 {
+            self.deadline
+                .set(Some(std::time::Instant::now() + COMMAND_LIMIT));
             if let Ok(mut ed) = self.editor.try_borrow_mut() {
                 ed.begin_group();
             }
@@ -222,6 +249,7 @@ impl Runtime {
             if let Ok(mut ed) = self.editor.try_borrow_mut() {
                 ed.end_group();
             }
+            self.deadline.set(None);
         }
         self.depth.set(d.saturating_sub(1));
     }
@@ -296,8 +324,11 @@ impl Runtime {
             Dispatch::Run { name, args, count } => self.dispatch(&name, &args, count),
             _ => {
                 if self.depth.get() == 0 {
+                    self.deadline
+                        .set(Some(std::time::Instant::now() + COMMAND_LIMIT));
                     self.fire_events();
                     self.run_deferred();
+                    self.deadline.set(None);
                 }
                 Ok(())
             }
@@ -358,6 +389,15 @@ impl Runtime {
     /// Renders `orbit.statusline.left/right` for a view. A failing segment
     /// shows as `!` and does not stop the others.
     pub fn statusline(&self, view: ViewId) -> (Vec<Span>, Vec<Span>) {
+        let outer = self
+            .deadline
+            .replace(Some(std::time::Instant::now() + STATUSLINE_LIMIT));
+        let r = self.statusline_inner(view);
+        self.deadline.set(outer);
+        r
+    }
+
+    fn statusline_inner(&self, view: ViewId) -> (Vec<Span>, Vec<Span>) {
         let side = |name: &str| -> Vec<Span> {
             let Ok(list) = self
                 .lua

@@ -45,6 +45,8 @@ pub fn restore_terminal() {
 
 pub fn run(files: &[PathBuf], clean: bool) -> Result<(), String> {
     enable_raw_mode().map_err(|e| format!("cannot use this terminal: {e}"))?;
+    // From here on, any panic puts the terminal back first.
+    crate::recovery::install_panic_hook(restore_terminal);
     // Ask for the palette before any thread reads input.
     let palette = orbit_tui::palette::query(Duration::from_millis(150));
     let app = App::new(AppOptions {
@@ -52,15 +54,9 @@ pub fn run(files: &[PathBuf], clean: bool) -> Result<(), String> {
         config_dir: crate::app::default_config_dir(),
         runtime_dir: crate::app::default_runtime_dir(),
         palette,
-    });
-    let app = match app {
-        Ok(a) => a,
-        Err(e) => {
-            let _ = disable_raw_mode();
-            return Err(e);
-        }
-    };
-    crate::recovery::install_panic_hook(Rc::downgrade(&app.rt.editor), restore_terminal);
+    })
+    .inspect_err(|_| restore_terminal())?;
+    crate::recovery::watch_editor(Rc::downgrade(&app.rt.editor));
     app.open_files(files);
     let recovered = crate::recovery::list(&crate::recovery::recovery_dir()).len();
     if recovered > 0 {
@@ -71,21 +67,34 @@ pub fn run(files: &[PathBuf], clean: bool) -> Result<(), String> {
     }
 
     let mouse = app.rt.editor.borrow().options.mouse;
-    let mut out = stdout();
-    execute!(
-        out,
+    let setup = execute!(
+        stdout(),
         EnterAlternateScreen,
         EnableBracketedPaste,
         EnableFocusChange,
         cursor::Hide
     )
-    .map_err(|e| e.to_string())?;
-    if mouse {
-        let _ = execute!(out, EnableMouseCapture);
+    .and_then(|_| {
+        if mouse {
+            execute!(stdout(), EnableMouseCapture)
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(e) = setup {
+        restore_terminal();
+        return Err(e.to_string());
     }
-    let result = main_loop(&app);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main_loop(&app)));
     restore_terminal();
-    result
+    match result {
+        Ok(r) => r,
+        Err(panic) => {
+            // The editor borrow held by the panicking command is released now.
+            crate::recovery::save_after_unwind(&app.rt.editor);
+            std::panic::resume_unwind(panic)
+        }
+    }
 }
 
 fn main_loop(app: &App) -> Result<(), String> {
