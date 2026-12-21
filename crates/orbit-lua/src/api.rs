@@ -28,10 +28,6 @@ fn err(s: impl Into<String>) -> mlua::Error {
     mlua::Error::runtime(s.into())
 }
 
-pub(crate) fn append_messages(_rt: &Runtime, _text: &str) {
-    // Messages live in Editor::messages; `:messages` shows them as a buffer.
-}
-
 pub(crate) fn event_table(lua: &Lua, w: &W, ev: &EditorEvent) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("event", ev.name())?;
@@ -491,17 +487,7 @@ fn get_option(lua: &Lua, e: &Editor, name: &str) -> mlua::Result<Value> {
 /// Converts a 0-based byte offset to a char index, rejecting offsets that
 /// fall inside a character.
 fn byte_to_char(text: &orbit_core::Rope, b: usize) -> mlua::Result<usize> {
-    if b > text.len_bytes() {
-        return Err(err(format!(
-            "offset {b} out of bounds (length {} bytes)",
-            text.len_bytes()
-        )));
-    }
-    let c = text.byte_to_char(b);
-    if text.char_to_byte(c) != b {
-        return Err(err(format!("offset {b} is inside a character")));
-    }
-    Ok(c)
+    orbit_core::byte_to_char_checked(text, b).map_err(err)
 }
 
 #[derive(Clone)]
@@ -639,11 +625,7 @@ impl UserData for BufferHandle {
                         return Err(err("edit ranges overlap"));
                     }
                     let view = e
-                        .views
-                        .values()
-                        .find(|v| v.buffer == this.id && v.id == e.focus)
-                        .or_else(|| e.views.values().find(|v| v.buffer == this.id))
-                        .map(|v| v.id)
+                        .view_for_buffer(this.id)
                         .ok_or_else(|| err("buffer has no view"))?;
                     e.apply_to(view, Transaction::change(&text, changes));
                     e.finish_command();

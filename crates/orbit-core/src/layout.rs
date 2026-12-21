@@ -1,11 +1,9 @@
 //! Window layout: a tiled split tree plus a stack of floats. Each float has
 //! its own layout, so floats can hold splits and nest to any depth.
 
-use serde::Serialize;
-
 pub type ViewId = u32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
     pub x: u16,
     pub y: u16,
@@ -13,7 +11,7 @@ pub struct Rect {
     pub h: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dir {
     /// Children side by side.
     Vertical,
@@ -21,14 +19,14 @@ pub enum Dir {
     Horizontal,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Leaf(ViewId),
     Split { dir: Dir, children: Vec<Node> },
 }
 
 /// Float position and size as percentages of the parent area.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatRect {
     pub x_pct: u16,
     pub y_pct: u16,
@@ -57,13 +55,13 @@ impl FloatRect {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Float {
     pub rect: FloatRect,
     pub layout: Box<Layout>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
     pub root: Node,
     pub floats: Vec<Float>,

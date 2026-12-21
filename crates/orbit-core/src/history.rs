@@ -136,10 +136,6 @@ impl History {
         }
     }
 
-    pub fn in_group(&self) -> bool {
-        self.depth > 0
-    }
-
     fn flush(&mut self) {
         if let Some(p) = self.pending.take() {
             self.commit(

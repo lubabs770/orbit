@@ -453,11 +453,7 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
         };
         for g in line_str.graphemes(true) {
             let n_chars = g.chars().count();
-            let w = if g == "\t" {
-                tab - x % tab
-            } else {
-                g.width().max(1)
-            };
+            let w = orbit_core::graphemes::grapheme_width(g, x, tab);
             if opts.soft_wrap && x > 0 && x / tw as usize != (x + w - 1) / tw as usize {
                 // wrap before a grapheme that would straddle the edge
                 x = x.div_ceil(tw as usize) * tw as usize;

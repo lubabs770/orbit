@@ -40,12 +40,14 @@ pub fn prev_grapheme(text: RopeSlice, idx: usize) -> usize {
     idx - last
 }
 
-/// Display width of a grapheme (tabs are handled by the renderer).
-pub fn grapheme_width(g: &str) -> usize {
-    if g.starts_with('\t') {
-        return 1;
+/// Display width of one grapheme starting at display column `x`: a tab
+/// reaches the next multiple of `tab`, anything else is at least 1.
+pub fn grapheme_width(g: &str, x: usize, tab: usize) -> usize {
+    if g == "\t" {
+        tab.max(1) - x % tab.max(1)
+    } else {
+        UnicodeWidthStr::width(g).max(1)
     }
-    UnicodeWidthStr::width(g).max(if g.is_empty() { 0 } else { 1 })
 }
 
 pub fn is_line_ending(c: char) -> bool {
@@ -70,7 +72,8 @@ mod tests {
         assert_eq!(prev_grapheme(s, 5), 3);
         assert_eq!(prev_grapheme(s, 3), 1);
         assert_eq!(next_grapheme(s, 6), 6);
-        assert_eq!(grapheme_width("👍"), 2);
-        assert_eq!(grapheme_width("漢"), 2);
+        assert_eq!(grapheme_width("👍", 0, 4), 2);
+        assert_eq!(grapheme_width("漢", 0, 4), 2);
+        assert_eq!(grapheme_width("\t", 1, 4), 3);
     }
 }

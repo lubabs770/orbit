@@ -228,14 +228,7 @@ pub fn first_nonblank(text: RopeSlice, line: usize) -> usize {
 }
 
 /// Number of lines, not counting an empty last line after a final newline.
-/// Display width of one grapheme starting at display column `x`.
-fn grapheme_cols(g: &str, x: usize, tab: usize) -> usize {
-    if g == "\t" {
-        tab.max(1) - x % tab.max(1)
-    } else {
-        unicode_width::UnicodeWidthStr::width(g).max(1)
-    }
-}
+use crate::graphemes::grapheme_width as grapheme_cols;
 
 /// Display column of char `pos` within its line (tabs and wide chars
 /// counted by width, as the screen shows them).

@@ -14,8 +14,6 @@ use mlua::{Function, Lua, Table, Value};
 use orbit_core::editor::Handler;
 use orbit_core::{Args, Dispatch, Editor, EditorEvent, Key, ViewId};
 
-pub use mlua;
-
 /// Runs `Handler::Host` commands; supplied by the orbit crate.
 pub type HostFn = Rc<dyn Fn(&Runtime, &str, &Args) -> Result<(), String>>;
 
@@ -150,7 +148,6 @@ impl Runtime {
         if let Ok(mut ed) = self.editor.try_borrow_mut() {
             ed.error(err.to_string());
         }
-        crate::api::append_messages(self, err);
     }
 
     /// Runs a command by name (any handler kind) as one undo step.

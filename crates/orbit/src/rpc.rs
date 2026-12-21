@@ -49,17 +49,7 @@ fn param<T: for<'de> Deserialize<'de>>(params: &Value, key: &str) -> Result<T, R
 }
 
 fn byte_to_char(text: &orbit_core::Rope, b: usize) -> Result<usize, RpcError> {
-    if b > text.len_bytes() {
-        return Err(rpc_err(INVALID_PARAMS, format!("offset {b} out of bounds")));
-    }
-    let c = text.byte_to_char(b);
-    if text.char_to_byte(c) != b {
-        return Err(rpc_err(
-            INVALID_PARAMS,
-            format!("offset {b} is inside a character"),
-        ));
-    }
-    Ok(c)
+    orbit_core::byte_to_char_checked(text, b).map_err(|e| rpc_err(INVALID_PARAMS, e))
 }
 
 /// Handles one request. Offsets are byte offsets, as in the Lua API.
@@ -138,11 +128,7 @@ pub fn handle(rt: &Runtime, req: &Request) -> Result<Value, RpcError> {
                     return Err(rpc_err(INVALID_PARAMS, "from > to"));
                 }
                 let view = ed
-                    .views
-                    .values()
-                    .filter(|v| v.buffer == id)
-                    .map(|v| v.id)
-                    .min_by_key(|v| (*v != ed.focus, *v))
+                    .view_for_buffer(id)
                     .ok_or_else(|| rpc_err(INVALID_PARAMS, format!("buffer {id} has no view")))?;
                 ed.apply_to(view, Transaction::change(&doc, [(f, t, Some(text))]));
                 Ok(Value::Null)

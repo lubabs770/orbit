@@ -281,7 +281,7 @@ fn parser(lang: LanguageId) -> Option<Parser> {
 /// big file makes tree-sitter's error recovery slow; past this budget the
 /// old tree (already shifted by the edit) is kept, so colours lag instead
 /// of typing.
-pub const REPARSE_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
+const REPARSE_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
 
 fn parse(
     p: &mut Parser,

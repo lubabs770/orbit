@@ -185,7 +185,12 @@ impl App {
             MouseAction::Click { view, line, col } | MouseAction::Drag { view, line, col } => {
                 let Some(v) = ed.views.get(&view) else { return };
                 let text = ed.buffers[&v.buffer].text.clone();
-                let pos = char_at(&text, line, col, ed.options.tab_width as usize);
+                let pos = orbit_core::movement::char_at_col(
+                    text.slice(..),
+                    line,
+                    col,
+                    ed.options.tab_width as usize,
+                );
                 ed.focus = view;
                 let sel = match action {
                     MouseAction::Drag { .. } => {
@@ -299,11 +304,6 @@ impl App {
             }
         }
     }
-}
-
-/// Char index for a display column on a line.
-pub fn char_at(text: &orbit_core::Rope, line: usize, col: usize, tab: usize) -> usize {
-    orbit_core::movement::char_at_col(text.slice(..), line, col, tab)
 }
 
 fn run_host(

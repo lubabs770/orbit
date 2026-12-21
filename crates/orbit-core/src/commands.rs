@@ -467,20 +467,14 @@ fn motion(e: &mut Editor, f: impl Fn(RopeSlice, Range, usize, bool) -> Range) ->
 }
 
 fn word(e: &mut Editor, target: WordTarget) -> R {
-    let n = e.take_count();
-    let extend = e.mode == Mode::Select;
-    let t = e.text().clone();
-    let t = t.slice(..);
-    let s = e.selection().transform(|r| {
+    motion(e, |t, r, n, extend| {
         let w = movement::word_move(t, r, n, target);
         if extend {
             r.put_cursor(t, w.cursor(t), true)
         } else {
             w
         }
-    });
-    e.set_selection(s);
-    Ok(())
+    })
 }
 
 fn line_pos(e: &mut Editor, f: impl Fn(RopeSlice, usize) -> usize) -> R {
@@ -784,7 +778,7 @@ fn paste(e: &mut Editor, after: bool) -> R {
             (true, true) => {
                 let l = ts.char_to_line(r.to().saturating_sub(1).max(r.from()));
                 if l + 1 >= ts.len_lines() {
-                    if !t.slice(..).to_string().ends_with('\n') && len > 0 {
+                    if len > 0 && t.char(len - 1) != '\n' {
                         frag = format!("\n{}", frag.trim_end_matches('\n'));
                     }
                     len

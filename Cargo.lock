@@ -565,8 +565,6 @@ dependencies = [
  "orbit-tui",
  "serde",
  "serde_json",
- "unicode-segmentation",
- "unicode-width",
  "widestring",
 ]
 

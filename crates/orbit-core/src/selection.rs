@@ -191,10 +191,6 @@ impl Selection {
         Self::new(ranges, self.primary)
     }
 
-    pub fn set_primary(&mut self, index: usize) {
-        self.primary = index.min(self.ranges.len() - 1);
-    }
-
     /// Sorts by start and merges overlapping ranges; the primary follows its range.
     pub fn normalize(&mut self) {
         let primary = self.ranges[self.primary];

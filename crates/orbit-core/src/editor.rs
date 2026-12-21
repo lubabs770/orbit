@@ -189,32 +189,32 @@ impl EditorEvent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Info,
     Error,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub level: Level,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineNumbers {
     Absolute,
     Relative,
     Off,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerBackend {
     Nucleo,
     Fzf,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Options {
     pub theme: String,
     /// `None` = the theme decides; `Some("terminal")` or a colour overrides.
@@ -515,6 +515,15 @@ impl Editor {
         } else if let Some(sel) = txn.selection {
             self.views.get_mut(&view).unwrap().selection = sel;
         }
+    }
+
+    /// A view showing `buffer`: the focused one if it does, else the oldest.
+    pub fn view_for_buffer(&self, buffer: BufferId) -> Option<ViewId> {
+        self.views
+            .values()
+            .filter(|v| v.buffer == buffer)
+            .map(|v| v.id)
+            .min_by_key(|v| (*v != self.focus, *v))
     }
 
     pub fn undo(&mut self) -> bool {
