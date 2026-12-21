@@ -13,6 +13,25 @@ use tree_sitter::{InputEdit, Language, Parser, Point, Query, QueryCursor, Tree};
 
 use crate::transaction::EditSpan;
 
+/// Block-level Markdown in Helix's capture names (the crate's own query uses
+/// Neovim's). Inline markup (emphasis, code spans, links) needs the inline
+/// grammar injected per paragraph: a follow-up.
+const MARKDOWN_BLOCK_HIGHLIGHTS: &str = r#"
+(atx_heading) @markup.heading
+(setext_heading) @markup.heading
+[(atx_h1_marker) (atx_h2_marker) (atx_h3_marker) (atx_h4_marker) (atx_h5_marker) (atx_h6_marker)] @markup.heading.marker
+(fenced_code_block) @markup.raw.block
+(indented_code_block) @markup.raw.block
+(fenced_code_block_delimiter) @punctuation.bracket
+(info_string) @label
+(block_quote) @markup.quote
+[(list_marker_minus) (list_marker_plus) (list_marker_star) (list_marker_dot) (list_marker_parenthesis)] @markup.list
+[(task_list_marker_checked) (task_list_marker_unchecked)] @markup.list
+(thematic_break) @punctuation.delimiter
+(link_reference_definition) @markup.link.url
+(pipe_table_header) @markup.heading
+"#;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LanguageId {
     Rust,
@@ -20,15 +39,17 @@ pub enum LanguageId {
     Python,
     Toml,
     Json,
+    Markdown,
 }
 
 impl LanguageId {
-    pub const ALL: [LanguageId; 5] = [
+    pub const ALL: [LanguageId; 6] = [
         LanguageId::Rust,
         LanguageId::Lua,
         LanguageId::Python,
         LanguageId::Toml,
         LanguageId::Json,
+        LanguageId::Markdown,
     ];
 
     pub fn name(self) -> &'static str {
@@ -38,6 +59,7 @@ impl LanguageId {
             LanguageId::Python => "python",
             LanguageId::Toml => "toml",
             LanguageId::Json => "json",
+            LanguageId::Markdown => "markdown",
         }
     }
 
@@ -51,6 +73,7 @@ impl LanguageId {
             "py" | "pyi" => Some(LanguageId::Python),
             "toml" => Some(LanguageId::Toml),
             "json" => Some(LanguageId::Json),
+            "md" | "markdown" => Some(LanguageId::Markdown),
             _ => None,
         }
     }
@@ -84,6 +107,7 @@ impl LanguageId {
             LanguageId::Python => tree_sitter_python::LANGUAGE.into(),
             LanguageId::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
             LanguageId::Json => tree_sitter_json::LANGUAGE.into(),
+            LanguageId::Markdown => tree_sitter_md::LANGUAGE.into(),
         }
     }
 
@@ -94,6 +118,7 @@ impl LanguageId {
             LanguageId::Python => tree_sitter_python::HIGHLIGHTS_QUERY,
             LanguageId::Toml => tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
             LanguageId::Json => tree_sitter_json::HIGHLIGHTS_QUERY,
+            LanguageId::Markdown => MARKDOWN_BLOCK_HIGHLIGHTS,
         }
     }
 
@@ -268,6 +293,17 @@ mod tests {
             LanguageId::detect(Path::new("script"), &t),
             Some(LanguageId::Python)
         );
+    }
+
+    #[test]
+    fn markdown_blocks_highlighted() {
+        let text = Rope::from_str("# Title\n\n- item\n\n```rust\nfn x() {}\n```\n");
+        let syn = Syntax::new(LanguageId::Markdown, &text).unwrap();
+        let hl = syn.highlights(&text, 0..text.len_bytes());
+        let has = |name: &str, at: usize| hl.iter().any(|(r, n)| *n == name && r.contains(&at));
+        assert!(has("markup.heading", 2), "{hl:?}");
+        assert!(has("markup.list", 9), "{hl:?}");
+        assert!(has("markup.raw.block", 20), "{hl:?}");
     }
 
     #[test]

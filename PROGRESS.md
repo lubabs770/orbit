@@ -26,9 +26,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Dogfooding: seeded random editing on Orbit's own sources (7,200 steps over Rust/Lua/TOML/Markdown: selections valid, undo-all restores the file exactly, redo-all returns) and through the full app (600 steps incl. prompts, pickers, splits, floats, rendered at 3x3..200x60). No new bugs beyond the review's.
 - System clipboard: `<space>y` copy, `<space>p`/`<space>P` paste; pbcopy/wl-copy/xclip/xsel/clip.exe, OSC 52 fallback for SSH; no new crates; verified live on macOS
 - Themes: 36 shipped (32 more ported from Helix: tokyonight, nord, dracula, catppuccin x4, rose_pine x3, kanagawa, everforest, ayu x3, github, monokai, solarized, modus, …) + `inherits` support
+- Markdown: block-level highlighting (headings, lists, fences, quotes, tables) with Helix capture names. Inline markup (emphasis, code spans, links) needs grammar injection per paragraph: follow-up, not cheap.
 
 ## Doing
-- M1 hardening: markdown
+- M2 proposal doc (decisions for Sam)
 
 ## Next
 - Follow-up: SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
@@ -41,7 +42,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Socket protection on Unix: private 0700 folder (macOS can't set socket file modes).
 - LuaJIT's JIT compiler is off so runaway-loop protection works (interpreter is fast enough for config).
 - Lua offsets are bytes, not chars (matches Lua strings).
-- Markdown highlighting cut from M1 (needs the inline grammar); follow-up.
+- Markdown: block grammar only in M1; inline injection is a follow-up.
 
 ## Blockers
 - (none) — note: Fable unavailable, consults use opus.

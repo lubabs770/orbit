@@ -19,6 +19,7 @@ streaming-iterator = "0.1"
 tree-sitter-rust = "0.24"
 tree-sitter-lua = "0.5"
 tree-sitter-python = "0.25"
+tree-sitter-md = "0.5"
 tree-sitter-toml-ng = "0.7"
 tree-sitter-json = "0.24"
 crossterm = "0.29"
@@ -46,4 +47,6 @@ opt-level = 3
 [profile.dev.package.tree-sitter-rust]
 opt-level = 3
 [profile.dev.package.mlua-sys]
+opt-level = 3
+[profile.dev.package.tree-sitter-md]
 opt-level = 3
