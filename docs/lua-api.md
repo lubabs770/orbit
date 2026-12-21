@@ -82,6 +82,7 @@ local view = orbit.view.current()      -- or orbit.view.get(id)
 view.id, view:buffer()                 -- a buffer handle
 view:selections()                      -- { {anchor=, head=}, ... } byte offsets
 view:primary()                         -- index of the primary range
+view:cursor()                          -- byte offset of the primary cursor
 view:set_selections(list, primary)
 ```
 Edits join the current command's undo step. Handles compare with `==`. A

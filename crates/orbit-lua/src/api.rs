@@ -655,9 +655,9 @@ impl UserData for BufferHandle {
 }
 
 #[derive(Clone)]
-struct ViewHandle {
-    id: ViewId,
-    w: W,
+pub(crate) struct ViewHandle {
+    pub(crate) id: ViewId,
+    pub(crate) w: W,
 }
 
 impl ViewHandle {
@@ -711,6 +711,13 @@ impl UserData for ViewHandle {
                 t.push(r)?;
             }
             Ok(t)
+        });
+        methods.add_method("cursor", |_, this, ()| {
+            this.with(|e| {
+                let text = &e.buffers[&e.views[&this.id].buffer].text;
+                let c = e.views[&this.id].selection.primary().cursor(text.slice(..));
+                Ok(text.char_to_byte(c))
+            })
         });
         methods.add_method("primary", |_, this, ()| {
             this.with(|e| Ok(e.views[&this.id].selection.primary_index() + 1))

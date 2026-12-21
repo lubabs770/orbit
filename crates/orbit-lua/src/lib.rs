@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use mlua::{Function, Lua, Table, Value};
 use orbit_core::editor::Handler;
-use orbit_core::{Args, Dispatch, Editor, EditorEvent, Key};
+use orbit_core::{Args, Dispatch, Editor, EditorEvent, Key, ViewId};
 
 pub use mlua;
 
@@ -327,6 +327,65 @@ impl Runtime {
         let old: String = package.get("path")?;
         let d = dir.display();
         package.set("path", format!("{d}/?.lua;{d}/?/init.lua;{old}"))
+    }
+}
+
+/// One piece of statusline text with an optional theme scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub text: String,
+    pub style: Option<String>,
+}
+
+impl Runtime {
+    /// Loads Orbit's built-in Lua from `dir` (`runtime/lua`).
+    pub fn load_runtime(&self, dir: &Path) -> Result<(), String> {
+        self.add_lua_path(dir).map_err(|e| e.to_string())?;
+        self.exec_file(&dir.join("init.lua"))
+    }
+
+    /// Renders `orbit.statusline.left/right` for a view. A failing segment
+    /// shows as `!` and does not stop the others.
+    pub fn statusline(&self, view: ViewId) -> (Vec<Span>, Vec<Span>) {
+        let side = |name: &str| -> Vec<Span> {
+            let Ok(list) = self
+                .lua
+                .globals()
+                .get::<Table>("orbit")
+                .and_then(|o| o.get::<Table>("statusline"))
+                .and_then(|s| s.get::<Table>(name))
+            else {
+                return Vec::new();
+            };
+            let handle = api::ViewHandle {
+                id: view,
+                w: self.me.borrow().clone(),
+            };
+            list.sequence_values::<Function>()
+                .map(|f| {
+                    let r = f.and_then(|f| f.call::<Value>(handle.clone()));
+                    match r {
+                        Ok(Value::String(s)) => Span {
+                            text: s.to_string_lossy(),
+                            style: None,
+                        },
+                        Ok(Value::Table(t)) => Span {
+                            text: t.get::<String>("text").unwrap_or_default(),
+                            style: t.get::<Option<String>>("style").ok().flatten(),
+                        },
+                        Ok(Value::Nil) => Span {
+                            text: String::new(),
+                            style: None,
+                        },
+                        Ok(_) | Err(_) => Span {
+                            text: "!".into(),
+                            style: Some("error".into()),
+                        },
+                    }
+                })
+                .collect()
+        };
+        (side("left"), side("right"))
     }
 }
 

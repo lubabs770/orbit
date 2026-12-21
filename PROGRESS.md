@@ -13,9 +13,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Task 6: themes — Helix format, 4 ported Helix themes (onedark, gruvbox, catppuccin_mocha, solarized_light) + live `terminal` theme
 - Opus core review: 8 bugs found + fixed with regression tests (nested-group history, `2f` count, exponential `NC`, insert-mode prefix keys, multi-cursor `J`, huge counts hanging, neighbour-absorbing multi-cursor insert, `C` from a newline cursor), plus CRLF `o` and cursor-after-`A`/`o`
 - Task 7: Lua runtime (LuaJIT): commands, keymaps, hooks, defer, buffer/view handles, options, modes; API reviewed by opus, docs/lua-api.md updated (byte offsets, ctx tables, dotted event names)
+- Task 8: built-in Lua in runtime/lua (Helix keymap matching the Rust defaults, statusline with mode/file/branch/line:col, which-key defaults)
 
 ## Doing
-- Task 8: built-in Lua (keymap, statusline, which-key)
+- Task 9: JSON-RPC state socket + `orbit ctl`
 
 ## Next
 - Task 8 built-in Lua (keymap/statusline), 9 socket + orbit ctl, 10 TUI, 11 main loop + pickers, 12 CLI/recovery, 13 release + docs
