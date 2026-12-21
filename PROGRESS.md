@@ -31,9 +31,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Undo tree (Helix-style): undo-then-edit keeps the old branch; `:earlier`/`:later` with a count or a time (`10m`, `2h`); redo follows the branch last walked; dogfood test round-trips root ↔ newest
 - Security review (opus) of socket / ctl / recovery: 9 findings, all fixed — control characters in files or names no longer reach the terminal (escape-sequence injection), socket + recovery folders must be real 0700 dirs owned by us (no symlink tricks in /tmp), `ctl` trusts `latest` only from such a folder, ORBIT_SOCKET set only once the server listens, unguessable endpoint names, owner-only Windows pipe ACL, recovery files 0600 + sidecar naming bug fixed, socket line cap 16 MiB + slow clients dropped instead of queued forever, temp-file chmod on the handle, palette overflow. No `unsafe` besides one getuid call.
 - docs/user-guide.md (modes, multi-cursor, undo tree, windows, themes, config, plugins, ctl, recovery, troubleshooting) + 3 example plugins in examples/ (surround, trim-whitespace, word-count), each tested (crates/orbit-lua/tests/examples.rs)
+- Fenced code blocks in Markdown highlighted in their own language
 
 ## Doing
-- Nothing in progress. Batch 2 done; waiting for Sam (default theme, M2 decisions, release tag).
+- Batch 3: trim-on-save test, over-engineering review (opus, running), CI deny/audit/MSRV, packaging drafts, morning briefing
 
 ## Next (follow-ups, none blocking)
 - SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
@@ -49,7 +50,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Socket protection on Unix: private 0700 folder (macOS can't set socket file modes).
 - LuaJIT's JIT compiler is off so runaway-loop protection works (interpreter is fast enough for config).
 - Lua offsets are bytes, not chars (matches Lua strings).
-- Markdown: inline grammar parsed per visible paragraph (no cache); fenced code is not yet highlighted in its own language.
+- Markdown: inline grammar and fenced code (rust/lua/python/toml/json by info string) parsed per visible block at highlight time, no cache.
 
 ## Blockers
 - (none) — note: Fable unavailable, consults use opus.

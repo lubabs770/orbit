@@ -49,7 +49,12 @@ const MARKDOWN_INLINE_HIGHLIGHTS: &str = r#"
 fn markdown_queries() -> Option<&'static (Query, Query)> {
     static Q: OnceLock<Option<(Query, Query)>> = OnceLock::new();
     Q.get_or_init(|| {
-        let block = Query::new(&tree_sitter_md::LANGUAGE.into(), "(inline) @inline").ok()?;
+        let block = Query::new(
+            &tree_sitter_md::LANGUAGE.into(),
+            "(inline) @inline
+             (fenced_code_block (info_string (language) @lang) (code_fence_content) @code)",
+        )
+        .ok()?;
         let inline = Query::new(
             &tree_sitter_md::INLINE_LANGUAGE.into(),
             MARKDOWN_INLINE_HIGHLIGHTS,
@@ -60,9 +65,39 @@ fn markdown_queries() -> Option<&'static (Query, Query)> {
     .as_ref()
 }
 
-/// Inline highlight spans for the `inline` nodes of a Markdown tree that
-/// intersect `bytes`, in document byte offsets.
-fn markdown_inline(
+/// Parses `src` (which starts at document byte `offset`) as `lang` and
+/// appends its highlight spans in document offsets.
+fn highlight_snippet(
+    lang: &Language,
+    query: &'static Query,
+    src: &str,
+    offset: usize,
+    out: &mut Vec<(ByteRange<usize>, &'static str)>,
+) {
+    let mut parser = Parser::new();
+    if parser.set_language(lang).is_err() {
+        return;
+    }
+    let Some(t) = parser.parse(src, None) else {
+        return;
+    };
+    let names = query.capture_names();
+    let mut c = QueryCursor::new();
+    let mut caps = c.captures(query, t.root_node(), src.as_bytes());
+    while let Some((m, idx)) = caps.next() {
+        let cap = m.captures()[*idx];
+        let r = cap.node.byte_range();
+        let name = names[cap.index as usize];
+        if !name.starts_with('_') {
+            out.push((r.start + offset..r.end + offset, name));
+        }
+    }
+}
+
+/// Injected spans for a Markdown tree within `bytes`: inline markup in
+/// each paragraph and fenced code in its own language. Only the visible
+/// part is parsed, on every highlight call.
+fn markdown_injections(
     tree: &Tree,
     rope: &Rope,
     bytes: ByteRange<usize>,
@@ -70,37 +105,47 @@ fn markdown_inline(
     let Some((block_q, inline_q)) = markdown_queries() else {
         return Vec::new();
     };
-    let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_md::INLINE_LANGUAGE.into())
-        .is_err()
-    {
-        return Vec::new();
-    }
-    let names = inline_q.capture_names();
-    let mut out = Vec::new();
+    let slice = |r: ByteRange<usize>| {
+        let end = r.end.min(rope.len_bytes());
+        rope.byte_slice(r.start.min(end)..end).to_string()
+    };
+    let names = block_q.capture_names();
     let mut cursor = QueryCursor::new();
     cursor.set_byte_range(bytes);
     let mut matches = cursor.matches(block_q, tree.root_node(), &[] as &[u8]);
-    let mut ranges = Vec::new();
+    // (range, language) pairs; None = inline markdown
+    let mut jobs: Vec<(ByteRange<usize>, Option<LanguageId>)> = Vec::new();
     while let Some(m) = matches.next() {
-        ranges.extend(m.captures().iter().map(|c| c.node.byte_range()));
-    }
-    for r in ranges {
-        let end = r.end.min(rope.len_bytes());
-        let src = rope.byte_slice(r.start.min(end)..end).to_string();
-        let Some(t) = parser.parse(&src, None) else {
-            continue;
+        let get = |n: &str| {
+            m.captures()
+                .iter()
+                .find(|c| names[c.index as usize] == n)
+                .map(|c| c.node.byte_range())
         };
-        let mut c = QueryCursor::new();
-        let mut caps = c.captures(inline_q, t.root_node(), src.as_bytes());
-        while let Some((m, idx)) = caps.next() {
-            let cap = m.captures()[*idx];
-            let nr = cap.node.byte_range();
-            out.push((
-                nr.start + r.start..nr.end + r.start,
-                names[cap.index as usize],
-            ));
+        if let Some(r) = get("inline") {
+            jobs.push((r, None));
+        } else if let (Some(lang), Some(code)) = (get("lang"), get("code")) {
+            if let Some(l) = LanguageId::from_name(&slice(lang)) {
+                jobs.push((code, Some(l)));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (r, lang) in jobs {
+        let src = slice(r.clone());
+        match lang {
+            None => highlight_snippet(
+                &tree_sitter_md::INLINE_LANGUAGE.into(),
+                inline_q,
+                &src,
+                r.start,
+                &mut out,
+            ),
+            Some(l) => {
+                if let Some(q) = l.query() {
+                    highlight_snippet(&l.language(), q, &src, r.start, &mut out);
+                }
+            }
         }
     }
     out
@@ -135,6 +180,15 @@ impl LanguageId {
             LanguageId::Json => "json",
             LanguageId::Markdown => "markdown",
         }
+    }
+
+    /// From a name like a fenced block's info string: `rust`, `rs`, `py`...
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim().to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|l| l.name() == name)
+            .or_else(|| Self::from_path(Path::new(&format!("x.{name}"))))
     }
 
     pub fn from_path(path: &Path) -> Option<Self> {
@@ -344,7 +398,7 @@ impl Syntax {
         if self.lang == LanguageId::Markdown {
             // inline spans sort after block spans at the same range, so they win
             out.extend(
-                markdown_inline(&self.tree, rope, bytes)
+                markdown_injections(&self.tree, rope, bytes)
                     .into_iter()
                     .map(|(r, n)| (r, n, usize::MAX)),
             );
@@ -386,6 +440,23 @@ mod tests {
         assert!(has("markup.heading", 2), "{hl:?}");
         assert!(has("markup.list", 9), "{hl:?}");
         assert!(has("markup.raw.block", 20), "{hl:?}");
+    }
+
+    #[test]
+    fn fenced_code_highlighted_in_its_language() {
+        let src = "Text\n\n```rust\nfn main() {}\n```\n\n```py\ndef f(): pass\n```\n\n```nope\nfn x\n```\n";
+        let text = Rope::from_str(src);
+        let syn = Syntax::new(LanguageId::Markdown, &text).unwrap();
+        let hl = syn.highlights(&text, 0..text.len_bytes());
+        let kw = |needle: &str| {
+            let at = src.find(needle).unwrap();
+            hl.iter()
+                .any(|(r, n)| n.starts_with("keyword") && r.contains(&at))
+        };
+        assert!(kw("fn main"), "{hl:?}");
+        assert!(kw("def f"), "{hl:?}");
+        assert!(!kw("fn x"), "unknown language stays plain");
+        assert_eq!(LanguageId::from_name("RS"), Some(LanguageId::Rust));
     }
 
     #[test]
