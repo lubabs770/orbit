@@ -110,10 +110,20 @@ impl ChangeSet {
             return;
         }
         self.len_after += char_len(&text);
-        if let Some(Op::Insert(s)) = self.ops.last_mut() {
-            s.push_str(&text);
-        } else {
-            self.ops.push(Op::Insert(text));
+        // Canonical order: an insert always comes before an adjacent delete.
+        let n = self.ops.len();
+        match self.ops.last_mut() {
+            Some(Op::Insert(s)) => s.push_str(&text),
+            Some(Op::Delete(_)) => {
+                if n >= 2 {
+                    if let Op::Insert(s) = &mut self.ops[n - 2] {
+                        s.push_str(&text);
+                        return;
+                    }
+                }
+                self.ops.insert(n - 1, Op::Insert(text));
+            }
+            _ => self.ops.push(Op::Insert(text)),
         }
     }
 
@@ -153,8 +163,10 @@ impl ChangeSet {
     }
 
     /// Maps a position in the old document to the new one.
-    pub fn map_pos(&self, mut pos: usize, assoc: Assoc) -> usize {
+    pub fn map_pos(&self, pos: usize, assoc: Assoc) -> usize {
         let (mut old, mut new) = (0usize, 0usize);
+        // Length of an insert directly before the current op (a replacement).
+        let mut just_inserted = 0usize;
         for op in &self.ops {
             match op {
                 Op::Retain(n) => {
@@ -163,21 +175,27 @@ impl ChangeSet {
                     }
                     old += n;
                     new += n;
+                    just_inserted = 0;
                 }
                 Op::Delete(n) => {
                     if pos < old + n {
-                        // Inside the deletion: collapse to its end so a
-                        // following insert can still apply `assoc`.
-                        pos = old + n;
+                        // Inside a deletion (or a replaced region): `assoc`
+                        // picks the start or end of any replacement text.
+                        return match assoc {
+                            Assoc::Before => new - just_inserted,
+                            Assoc::After => new,
+                        };
                     }
                     old += n;
+                    just_inserted = 0;
                 }
                 Op::Insert(s) => {
-                    let len = char_len(s);
                     if pos == old && assoc == Assoc::Before {
                         return new;
                     }
+                    let len = char_len(s);
                     new += len;
+                    just_inserted = len;
                 }
             }
         }

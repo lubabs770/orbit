@@ -1,6 +1,7 @@
 //! Linear undo/redo over whole transactions (one command = one step).
 
-use crate::transaction::Transaction;
+use crate::selection::Selection;
+use crate::transaction::{ChangeSet, Transaction};
 
 #[derive(Debug, Clone)]
 struct Revision {
@@ -10,11 +11,22 @@ struct Revision {
     inverse: Transaction,
 }
 
+#[derive(Debug, Clone)]
+struct Pending {
+    forward: ChangeSet,
+    inverse: ChangeSet,
+    before: Selection,
+    after: Selection,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct History {
     revisions: Vec<Revision>,
     /// Number of revisions currently applied.
     current: usize,
+    /// Open undo-group nesting depth and the changes collected so far.
+    depth: usize,
+    pending: Option<Pending>,
 }
 
 impl History {
@@ -25,8 +37,82 @@ impl History {
         self.current = self.revisions.len();
     }
 
+    /// Records a change; inside an open group it is folded into one step.
+    pub fn record(
+        &mut self,
+        forward: ChangeSet,
+        inverse: ChangeSet,
+        before: Selection,
+        after: Selection,
+    ) {
+        if forward.is_empty() {
+            if let Some(p) = &mut self.pending {
+                p.after = after;
+            }
+            return;
+        }
+        if self.depth == 0 {
+            self.commit(
+                Transaction {
+                    changes: forward,
+                    selection: Some(after),
+                },
+                Transaction {
+                    changes: inverse,
+                    selection: Some(before),
+                },
+            );
+            return;
+        }
+        self.pending = Some(match self.pending.take() {
+            None => Pending {
+                forward,
+                inverse,
+                before,
+                after,
+            },
+            Some(p) => Pending {
+                forward: p.forward.compose(forward),
+                inverse: inverse.compose(p.inverse),
+                before: p.before,
+                after,
+            },
+        });
+    }
+
+    pub fn begin_group(&mut self) {
+        self.depth += 1;
+    }
+
+    pub fn end_group(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth == 0 {
+            self.flush();
+        }
+    }
+
+    pub fn in_group(&self) -> bool {
+        self.depth > 0
+    }
+
+    fn flush(&mut self) {
+        if let Some(p) = self.pending.take() {
+            self.commit(
+                Transaction {
+                    changes: p.forward,
+                    selection: Some(p.after),
+                },
+                Transaction {
+                    changes: p.inverse,
+                    selection: Some(p.before),
+                },
+            );
+        }
+    }
+
     /// The transaction to apply to undo the latest change.
     pub fn undo(&mut self) -> Option<Transaction> {
+        self.flush();
         if self.current == 0 {
             return None;
         }
@@ -36,13 +122,14 @@ impl History {
 
     /// The transaction to apply to redo the next undone change.
     pub fn redo(&mut self) -> Option<Transaction> {
+        self.flush();
         let rev = self.revisions.get(self.current)?;
         self.current += 1;
         Some(rev.forward.clone())
     }
 
     pub fn can_undo(&self) -> bool {
-        self.current > 0
+        self.current > 0 || self.pending.is_some()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -53,7 +140,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Rope, Selection};
+    use crate::Rope;
 
     fn step(doc: &mut Rope, h: &mut History, from: usize, to: usize, text: &str) {
         let before = Selection::point(from);
@@ -93,5 +180,28 @@ mod tests {
         h.undo().unwrap().changes.apply(&mut doc);
         assert_eq!(doc.to_string(), "abc");
         assert!(h.undo().is_none());
+    }
+
+    #[test]
+    fn group_folds_into_one_step_with_selection_before() {
+        let mut doc = Rope::from_str("abc");
+        let mut h = History::default();
+        h.begin_group();
+        for (i, ch) in ["x", "y", "z"].iter().enumerate() {
+            let before = Selection::point(i);
+            let fwd = ChangeSet::from_changes(doc.len_chars(), [(i, i, Some(ch.to_string()))]);
+            let inv = fwd.invert(&doc);
+            fwd.apply(&mut doc);
+            h.record(fwd, inv, before, Selection::point(i + 1));
+        }
+        h.end_group();
+        assert_eq!(doc.to_string(), "xyzabc");
+        let u = h.undo().unwrap();
+        u.changes.apply(&mut doc);
+        assert_eq!(doc.to_string(), "abc");
+        assert_eq!(u.selection, Some(Selection::point(0)));
+        assert!(h.undo().is_none());
+        h.redo().unwrap().changes.apply(&mut doc);
+        assert_eq!(doc.to_string(), "xyzabc");
     }
 }

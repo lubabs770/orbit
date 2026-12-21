@@ -141,8 +141,7 @@ impl Selection {
         for (i, r) in indexed {
             let is_primary = !primary_found && r == primary && i == self.primary;
             if let Some(last) = out.last_mut() {
-                let overlaps = r.from() < last.to()
-                    || (r.is_empty() && last.is_empty() && r.from() == last.from());
+                let overlaps = r.from() < last.to() || r.from() == last.from();
                 if overlaps {
                     let (from, to) = (last.from().min(r.from()), last.to().max(r.to()));
                     *last = r.with_span(from, to);
@@ -212,6 +211,12 @@ mod tests {
         assert_eq!(s.ranges().len(), 1);
         let s = Selection::new(vec![Range::new(0, 2), Range::new(2, 4)], 0);
         assert_eq!(s.ranges().len(), 2);
+    }
+
+    #[test]
+    fn point_at_range_start_merges() {
+        let s = Selection::new(vec![Range::point(3), Range::new(3, 5)], 0);
+        assert_eq!(s.ranges(), &[Range::new(3, 5)]);
     }
 
     #[test]

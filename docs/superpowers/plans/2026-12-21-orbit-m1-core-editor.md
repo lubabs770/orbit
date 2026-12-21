@@ -33,6 +33,21 @@
 4. **Lua error inside a hook or command mid-dispatch:** the editor stays usable and the borrow of `Editor` is released. Test in Task 7.
 5. **Saving a file in a read-only dir or with no path:** a clear error message, never data loss. Test in Task 12.
 
+
+## Changes from the opus plan review (2026-12-21) — these override the tasks below
+
+1. **Undo groups.** `History` gets `begin_group()` / `end_group()` with a nesting depth. Changes made while a group is open are composed with `ChangeSet::compose` and committed as one revision when the outermost group closes. The inverse carries the selection from before the group. Insert mode keeps a group open from entering to `<esc>`. `run_command` opens a group around the outermost command. Test: `ixyz<esc>u` restores the original text **and** selection, and a Lua command that edits twice is one undo step.
+2. **Dispatch lives in orbit-lua** as `orbit_lua::dispatch(editor: &Rc<RefCell<Editor>>, lua: &Lua, name, args, count)`. There's no `Weak`/`set_dispatch`. Every API callback uses `try_borrow_mut`, mapped to an `mlua::Error` (never a panic). No mlua `send` feature. Lua functions are stored as `RegistryKey`s, and redefining a command drops the old key.
+3. **Handlers:** `Handler::Native(fn(&mut Editor, &Args) -> Result<(), String>) | Script(i64) | Host(String)`. `Host` commands (`lua.eval`, `lua.source`, pickers, `recover`) are dispatched by `App`. `atomic_write` moves into `orbit-core/src/save.rs` so `file.save` stays native.
+4. **Counts and next-char:** `Dispatch::Run { name, args, count: Option<usize> }`. Commands read the count from `Editor::take_count()` for native commands, and it's passed as the 2nd parameter for Lua. Next-char commands (`r`, `f`, `t`, `F`, `T`) set `editor.await_char = Some(name)`, and the next key re-dispatches `Run { name, args: [char] }`. `PromptKind::{Command, Regex { command }}` (`s` = `select.regex`).
+5. **Selection invariants:** `Selection::ensure_invariants(text, min_width_1: bool)` snaps to grapheme boundaries and widens to 1 grapheme (except at EOF of an empty doc). It runs after every command on **every** view.
+6. **Modes are keyed by name:** `Mode::{Normal, Insert, Select, Custom(String)}`, `mode.name()`, with keymaps keyed by the name string.
+7. **Task 5 uses `EditSpan`:** `Syntax::update(&mut self, new: &Rope, spans: &[EditSpan])`. Byte and Point come from the new rope, old-end comes from scanning `deleted` (`Point.column` is bytes). Use `parse_with_options` over `chunk_at_byte`, and a rope `TextProvider` for predicates. The **earliest** matching pattern wins for a span. Markdown is cut from M1 (needs the inline grammar).
+8. **TUI:** use `ratatui::crossterm` (no separate crossterm dependency). Query the palette **once, before** starting the input thread. No re-query on focus; Windows returns `None`. Width calculations use ratatui's unicode-width.
+9. **Lua API shape:** id-backed handles with methods (`orbit.buffer.current():text()`, `:edit(from,to,text)`, `orbit.view.current():selections()`, `:set_selections()`). Decided before Task 7 with an opus consult.
+10. **Other:** a panic hook that only restores the terminal goes in Task 11. Picker backends can be registered from Lua (`orbit.picker.register_backend(name, fn(items, query) -> ranked)`). Lua-side tests in `runtime/test/*.lua` run headless (Task 8). Drop the `x86_64-apple-darwin` release target. interprocess: `GenericFilePath` on Unix, `GenericNamespaced` on Windows, writer thread per connection, stale-socket cleanup. nucleo: `Config::DEFAULT.match_paths()` for files. Deviation recorded: the TUI reads `&Editor` directly, not over the socket API.
+11. **Task 4 is split:** 4a editor/apply/undo/harness, 4b motions + commands, 4c layout (done).
+
 ---
 
 ### Task 1: Workspace scaffold + CI
