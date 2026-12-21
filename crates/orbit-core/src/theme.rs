@@ -1,14 +1,410 @@
-//! Themes (filled in by Task 6).
+//! Themes in Helix's TOML format, plus the built-in `terminal` theme that
+//! uses the terminal's own palette.
 
-#[derive(Debug, Clone, Default)]
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Color {
+    Reset,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+pub mod modifier {
+    pub const BOLD: u16 = 1;
+    pub const DIM: u16 = 2;
+    pub const ITALIC: u16 = 4;
+    pub const UNDERLINED: u16 = 8;
+    pub const SLOW_BLINK: u16 = 16;
+    pub const RAPID_BLINK: u16 = 32;
+    pub const REVERSED: u16 = 64;
+    pub const HIDDEN: u16 = 128;
+    pub const CROSSED_OUT: u16 = 256;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct Style {
+    pub fg: Option<Color>,
+    pub bg: Option<Color>,
+    pub underline: Option<Color>,
+    /// Bit set from [`modifier`].
+    pub modifiers: u16,
+}
+
+impl Style {
+    pub fn fg(c: Color) -> Self {
+        Style {
+            fg: Some(c),
+            ..Default::default()
+        }
+    }
+
+    pub fn bg(c: Color) -> Self {
+        Style {
+            bg: Some(c),
+            ..Default::default()
+        }
+    }
+
+    pub fn with(mut self, m: u16) -> Self {
+        self.modifiers |= m;
+        self
+    }
+
+    /// `other` on top of `self`.
+    pub fn patch(self, other: Style) -> Style {
+        Style {
+            fg: other.fg.or(self.fg),
+            bg: other.bg.or(self.bg),
+            underline: other.underline.or(self.underline),
+            modifiers: self.modifiers | other.modifiers,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Background {
+    /// Never paint a background; the terminal owns it.
+    Terminal,
+    Color(Color),
+}
+
+/// The terminal's palette as queried at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermPalette {
+    pub colors: [(u8, u8, u8); 16],
+    pub fg: (u8, u8, u8),
+    pub bg: (u8, u8, u8),
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Theme {
     pub name: String,
+    pub styles: HashMap<String, Style>,
+    pub background: Background,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Theme::terminal(None)
+    }
+}
+
+fn named(name: &str) -> Option<Color> {
+    Some(match name {
+        "reset" | "default" => Color::Reset,
+        "black" => Color::Indexed(0),
+        "red" => Color::Indexed(1),
+        "green" => Color::Indexed(2),
+        "yellow" => Color::Indexed(3),
+        "blue" => Color::Indexed(4),
+        "magenta" => Color::Indexed(5),
+        "cyan" => Color::Indexed(6),
+        "light-gray" => Color::Indexed(7),
+        "gray" => Color::Indexed(8),
+        "light-red" => Color::Indexed(9),
+        "light-green" => Color::Indexed(10),
+        "light-yellow" => Color::Indexed(11),
+        "light-blue" => Color::Indexed(12),
+        "light-magenta" => Color::Indexed(13),
+        "light-cyan" => Color::Indexed(14),
+        "white" => Color::Indexed(15),
+        _ => return None,
+    })
+}
+
+fn hex(s: &str) -> Option<Color> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some(Color::Rgb(p(0)?, p(2)?, p(4)?))
+}
+
+fn resolve(s: &str, palette: &HashMap<String, Color>) -> Result<Color, String> {
+    palette
+        .get(s)
+        .copied()
+        .or_else(|| hex(s))
+        .or_else(|| named(s))
+        .ok_or_else(|| format!("unknown colour {s:?}"))
+}
+
+fn parse_style(v: &toml::Value, palette: &HashMap<String, Color>) -> Result<Style, String> {
+    let mut st = Style::default();
+    match v {
+        toml::Value::String(s) => st.fg = Some(resolve(s, palette)?),
+        toml::Value::Table(t) => {
+            if let Some(toml::Value::String(s)) = t.get("fg") {
+                st.fg = Some(resolve(s, palette)?);
+            }
+            if let Some(toml::Value::String(s)) = t.get("bg") {
+                st.bg = Some(resolve(s, palette)?);
+            }
+            if let Some(toml::Value::Table(u)) = t.get("underline") {
+                if let Some(toml::Value::String(s)) = u.get("color") {
+                    st.underline = Some(resolve(s, palette)?);
+                }
+                st.modifiers |= modifier::UNDERLINED;
+            }
+            if let Some(toml::Value::Array(mods)) = t.get("modifiers") {
+                for m in mods.iter().filter_map(|m| m.as_str()) {
+                    st.modifiers |= match m {
+                        "bold" => modifier::BOLD,
+                        "dim" => modifier::DIM,
+                        "italic" => modifier::ITALIC,
+                        "underlined" => modifier::UNDERLINED,
+                        "slow_blink" => modifier::SLOW_BLINK,
+                        "rapid_blink" => modifier::RAPID_BLINK,
+                        "reversed" => modifier::REVERSED,
+                        "hidden" => modifier::HIDDEN,
+                        "crossed_out" => modifier::CROSSED_OUT,
+                        _ => 0,
+                    };
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(st)
 }
 
 impl Theme {
-    pub fn terminal(_palette: Option<()>) -> Self {
+    pub fn from_toml(name: &str, src: &str) -> Result<Theme, String> {
+        let root: toml::Table = src.parse().map_err(|e: toml::de::Error| e.to_string())?;
+        let mut palette = HashMap::new();
+        if let Some(toml::Value::Table(p)) = root.get("palette") {
+            for (k, v) in p {
+                if let Some(s) = v.as_str() {
+                    let c = hex(s)
+                        .or_else(|| named(s))
+                        .ok_or_else(|| format!("palette {k}: bad colour {s:?}"))?;
+                    palette.insert(k.clone(), c);
+                }
+            }
+        }
+        let mut styles = HashMap::new();
+        for (k, v) in &root {
+            if k == "palette" || k == "background" || k == "inherits" {
+                continue;
+            }
+            // Skip unknown colours instead of rejecting the whole theme.
+            if let Ok(st) = parse_style(v, &palette) {
+                styles.insert(k.clone(), st);
+            }
+        }
+        let background = match root.get("background").and_then(|v| v.as_str()) {
+            Some("terminal") => Background::Terminal,
+            Some(c) => Background::Color(resolve(c, &palette)?),
+            None => match styles.get("ui.background").and_then(|s| s.bg) {
+                Some(c) => Background::Color(c),
+                None => Background::Terminal,
+            },
+        };
+        Ok(Theme {
+            name: name.to_string(),
+            styles,
+            background,
+        })
+    }
+
+    /// Style for a scope with dotted fallback (`a.b.c` → `a.b` → `a`).
+    pub fn get(&self, scope: &str) -> Style {
+        let mut s = scope;
+        loop {
+            if let Some(st) = self.styles.get(s) {
+                return *st;
+            }
+            match s.rfind('.') {
+                Some(i) => s = &s[..i],
+                None => return Style::default(),
+            }
+        }
+    }
+
+    pub fn try_get(&self, scope: &str) -> Option<Style> {
+        let st = self.get(scope);
+        (st != Style::default()).then_some(st)
+    }
+
+    /// The built-in theme that follows the terminal: indexed colours only,
+    /// background left to the terminal.
+    pub fn terminal(palette: Option<TermPalette>) -> Theme {
+        use modifier::*;
+        let i = Color::Indexed;
+        let selection = match palette {
+            Some(p) => {
+                let mix = |a: u8, b: u8| ((a as u16 * 4 + b as u16) / 5) as u8;
+                Color::Rgb(
+                    mix(p.bg.0, p.fg.0),
+                    mix(p.bg.1, p.fg.1),
+                    mix(p.bg.2, p.fg.2),
+                )
+            }
+            None => i(8),
+        };
+        let entries: Vec<(&str, Style)> = vec![
+            ("keyword", Style::fg(i(5))),
+            ("function", Style::fg(i(4))),
+            ("function.macro", Style::fg(i(5))),
+            ("string", Style::fg(i(2))),
+            ("type", Style::fg(i(3))),
+            ("constructor", Style::fg(i(3))),
+            ("comment", Style::fg(i(8)).with(ITALIC)),
+            ("constant", Style::fg(i(6))),
+            ("number", Style::fg(i(6))),
+            ("boolean", Style::fg(i(6))),
+            ("attribute", Style::fg(i(3))),
+            ("label", Style::fg(i(6))),
+            ("operator", Style::fg(i(5))),
+            ("property", Style::fg(i(4))),
+            ("variable.builtin", Style::fg(i(1))),
+            ("variable.parameter", Style::fg(i(1))),
+            ("escape", Style::fg(i(6))),
+            ("punctuation", Style::fg(i(8))),
+            ("module", Style::fg(i(4))),
+            ("tag", Style::fg(i(1))),
+            ("ui.selection", Style::bg(selection)),
+            ("ui.cursor", Style::default().with(REVERSED)),
+            ("ui.cursor.primary", Style::default().with(REVERSED)),
+            ("ui.linenr", Style::fg(i(8))),
+            ("ui.linenr.selected", Style::default().with(BOLD)),
+            ("ui.statusline", Style::default().with(REVERSED)),
+            ("ui.statusline.mode", Style::default().with(REVERSED | BOLD)),
+            ("ui.window", Style::fg(i(8))),
+            ("ui.popup", Style::default()),
+            ("ui.popup.border", Style::fg(i(8))),
+            ("ui.help", Style::default()),
+            ("ui.help.key", Style::fg(i(5)).with(BOLD)),
+            ("ui.trail", Style::fg(i(8))),
+            ("error", Style::fg(i(1))),
+            ("info", Style::fg(i(4))),
+        ];
         Theme {
             name: "terminal".into(),
+            styles: entries
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+            background: Background::Terminal,
+        }
+    }
+
+    /// Loads `name` from the first directory that has `<name>.toml`.
+    pub fn load(
+        name: &str,
+        dirs: &[PathBuf],
+        palette: Option<TermPalette>,
+    ) -> Result<Theme, String> {
+        if name == "terminal" {
+            return Ok(Theme::terminal(palette));
+        }
+        for d in dirs {
+            let p = d.join(format!("{name}.toml"));
+            if p.is_file() {
+                let src =
+                    std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                return Theme::from_toml(name, &src);
+            }
+        }
+        Err(format!("theme not found: {name}"))
+    }
+
+    /// Theme names available in `dirs`, plus `terminal`.
+    pub fn available(dirs: &[PathBuf]) -> Vec<String> {
+        let mut names = vec!["terminal".to_string()];
+        for d in dirs {
+            let Ok(rd) = std::fs::read_dir(d) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let p: &Path = &e.path();
+                if p.extension().is_some_and(|x| x == "toml") {
+                    if let Some(s) = p.file_stem().and_then(|s| s.to_str()) {
+                        names.push(s.to_string());
+                    }
+                }
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC: &str = r##"
+"keyword" = { fg = "pink", modifiers = ["bold"] }
+"comment" = "gray"
+"ui.text" = { fg = "#aabbcc" }
+"diagnostic.error".underline = { color = "red", style = "curl" }
+[palette]
+pink = "#ff00aa"
+"##;
+
+    #[test]
+    fn parses_helix_theme_with_palette() {
+        let t = Theme::from_toml("x", SRC).unwrap();
+        let k = t.get("keyword");
+        assert_eq!(k.fg, Some(Color::Rgb(0xff, 0, 0xaa)));
+        assert_eq!(k.modifiers & modifier::BOLD, modifier::BOLD);
+        assert_eq!(t.get("comment").fg, Some(Color::Indexed(8)));
+        assert_eq!(t.get("ui.text").fg, Some(Color::Rgb(0xaa, 0xbb, 0xcc)));
+    }
+
+    #[test]
+    fn dotted_fallback() {
+        let t = Theme::from_toml("x", SRC).unwrap();
+        assert_eq!(t.get("keyword.control.import"), t.get("keyword"));
+        assert_eq!(t.get("nope.at.all"), Style::default());
+    }
+
+    #[test]
+    fn background_default_terminal_when_unset() {
+        assert_eq!(
+            Theme::from_toml("x", SRC).unwrap().background,
+            Background::Terminal
+        );
+        let t = Theme::from_toml("y", "\"ui.background\" = { bg = \"#101010\" }").unwrap();
+        assert_eq!(t.background, Background::Color(Color::Rgb(16, 16, 16)));
+        let t = Theme::from_toml(
+            "z",
+            "background = \"terminal\"\n\"ui.background\" = { bg = \"#101010\" }",
+        )
+        .unwrap();
+        assert_eq!(t.background, Background::Terminal);
+    }
+
+    #[test]
+    fn terminal_theme_uses_indexed_colors() {
+        let t = Theme::terminal(None);
+        assert_eq!(t.background, Background::Terminal);
+        for (k, st) in &t.styles {
+            for c in [st.fg, st.bg].into_iter().flatten() {
+                assert!(matches!(c, Color::Indexed(_)), "{k} uses {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_themes_parse() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtime/themes");
+        let names = Theme::available(std::slice::from_ref(&dir));
+        assert!(names.len() >= 5, "{names:?}");
+        for n in names {
+            let t = Theme::load(&n, std::slice::from_ref(&dir), None).unwrap();
+            assert!(
+                n == "terminal" || t.styles.len() > 20,
+                "{n} parsed {} styles",
+                t.styles.len()
+            );
         }
     }
 }
