@@ -87,3 +87,33 @@ fn word_count_segment_and_command() {
     feed(&rt, ":words<ret>");
     assert_eq!(last_message(&rt), "5 words, 2 lines, 24 bytes");
 }
+
+#[test]
+fn trim_on_save_writes_a_clean_file() {
+    let dir = std::env::temp_dir().join(format!("orbit-trim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.txt");
+    std::fs::write(&file, "x  \ny\t\n").unwrap();
+    let mut ed = editor("#[|]#");
+    ed.keymaps = Default::default();
+    let rt = Runtime::new(Rc::new(RefCell::new(ed))).unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    rt.load_runtime(&root.join("runtime/lua")).unwrap();
+    rt.add_lua_path(&root.join("examples")).unwrap();
+    rt.exec(r#"require("trim-whitespace").on_save = true"#, "t")
+        .unwrap();
+    rt.editor.borrow_mut().open(&file).unwrap();
+    feed(&rt, ":w<ret>");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "x\ny\n",
+        "file on disk trimmed"
+    );
+    assert!(
+        !rt.editor.borrow().buffer().modified,
+        "saved again after trimming"
+    );
+    feed(&rt, "u");
+    assert_eq!(text(&rt), "x  \ny\t\n", "the trim is one undo step");
+    let _ = std::fs::remove_dir_all(&dir);
+}
