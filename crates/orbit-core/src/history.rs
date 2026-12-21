@@ -200,6 +200,47 @@ impl History {
         self.revisions[self.current].last_child.is_some()
     }
 
+    /// Merges the newest `n` revisions into one undo step, if they are a
+    /// plain chain ending at the current revision (nothing else happened
+    /// in between). Used for a streamed command: many chunks, one undo.
+    pub fn squash_last(&mut self, n: usize) -> bool {
+        self.flush();
+        let len = self.revisions.len();
+        if n < 2 || n >= len || self.current != len - 1 {
+            return n == 1 && self.current == len - 1;
+        }
+        let first = len - n;
+        if (first + 1..len).any(|r| self.revisions[r].parent != r - 1) {
+            return false;
+        }
+        let base = self.revisions[first].parent;
+        let tail = self.revisions.split_off(first);
+        let mut forward = tail[0].forward.clone();
+        let mut inverse = tail[0].inverse.clone();
+        for r in &tail[1..] {
+            forward = Transaction {
+                changes: forward.changes.compose(r.forward.changes.clone()),
+                selection: r.forward.selection.clone(),
+            };
+            inverse = Transaction {
+                changes: r.inverse.changes.clone().compose(inverse.changes),
+                selection: inverse.selection,
+            };
+        }
+        if self.saved >= first {
+            // the save was mid-stream: no revision matches it any more
+            self.saved = if self.saved == len - 1 {
+                first
+            } else {
+                usize::MAX
+            };
+        }
+        self.revisions[base].last_child = None;
+        self.current = base;
+        self.commit(forward, inverse);
+        true
+    }
+
     /// Moves to revision `to`: undo up to the common ancestor, redo down.
     /// Returns the transactions to apply, in order.
     pub fn jump_to(&mut self, to: usize) -> Vec<Transaction> {
@@ -423,5 +464,31 @@ mod tests {
         assert_eq!(doc.to_string(), "abc");
         apply(&mut doc, h.later_by(Duration::from_secs(3600)));
         assert_eq!(doc.to_string(), "Xabc");
+    }
+
+    #[test]
+    fn squash_last_makes_one_undo_step() {
+        let mut doc = Rope::from_str("abc");
+        let mut h = History::default();
+        step(&mut doc, &mut h, 0, 0, "1");
+        step(&mut doc, &mut h, 4, 4, "x");
+        step(&mut doc, &mut h, 5, 5, "y");
+        step(&mut doc, &mut h, 6, 6, "z");
+        assert!(h.squash_last(3));
+        assert_eq!(doc.to_string(), "1abcxyz");
+        h.undo().unwrap().changes.apply(&mut doc);
+        assert_eq!(doc.to_string(), "1abc", "the three chunks undo together");
+        h.redo().unwrap().changes.apply(&mut doc);
+        assert_eq!(doc.to_string(), "1abcxyz");
+        h.undo().unwrap().changes.apply(&mut doc);
+        h.undo().unwrap().changes.apply(&mut doc);
+        assert_eq!(doc.to_string(), "abc");
+        // not a chain ending at current: refused
+        let mut h2 = History::default();
+        let mut d2 = Rope::from_str("ab");
+        step(&mut d2, &mut h2, 0, 0, "1");
+        step(&mut d2, &mut h2, 0, 0, "2");
+        h2.undo().unwrap().changes.apply(&mut d2);
+        assert!(!h2.squash_last(2));
     }
 }

@@ -52,6 +52,50 @@ pub struct Buffer {
     pub history: History,
     pub modified: bool,
     pub syntax: Option<crate::syntax::Syntax>,
+    /// Tracked ranges (char offsets) that move through every edit.
+    pub marks: Marks,
+    /// Working folder for shell commands run from this buffer.
+    pub cwd: Option<PathBuf>,
+}
+
+/// Ranges that follow the text as it changes, like selections do. Text
+/// inserted exactly at either edge stays outside the range; whoever
+/// grows a range (a streaming job) moves its end explicitly.
+#[derive(Debug, Clone, Default)]
+pub struct Marks {
+    next: u64,
+    ranges: std::collections::BTreeMap<u64, (usize, usize)>,
+}
+
+impl Marks {
+    pub fn add(&mut self, start: usize, end: usize) -> u64 {
+        self.next += 1;
+        self.ranges.insert(self.next, (start, end));
+        self.next
+    }
+
+    pub fn get(&self, id: u64) -> Option<(usize, usize)> {
+        self.ranges.get(&id).copied()
+    }
+
+    pub fn set(&mut self, id: u64, start: usize, end: usize) {
+        if let Some(r) = self.ranges.get_mut(&id) {
+            *r = (start, end);
+        }
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.ranges.remove(&id);
+    }
+
+    fn map(&mut self, cs: &crate::ChangeSet) {
+        use crate::Assoc;
+        for r in self.ranges.values_mut() {
+            let start = cs.map_pos(r.0, Assoc::After);
+            let end = cs.map_pos(r.1, Assoc::Before).max(start);
+            *r = (start, end);
+        }
+    }
 }
 
 impl Buffer {
@@ -349,6 +393,8 @@ impl Editor {
                 history,
                 modified: false,
                 syntax,
+                marks: Marks::default(),
+                cwd: None,
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -489,6 +535,7 @@ impl Editor {
             let spans = txn.changes.edits(&buf.text);
             let inverse = txn.changes.invert(&buf.text);
             txn.changes.apply(&mut buf.text);
+            buf.marks.map(&txn.changes);
             if let Some(syn) = &mut buf.syntax {
                 syn.update(&buf.text, &spans);
             }
