@@ -18,12 +18,14 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Task 10: TUI renderer (gutter, syntax colours, selections/cursors, splits, bordered floats, which-key panel, picker, statusline/prompt, soft wrap, wide chars), terminal palette query (OSC 4/10/11 + DA1), cursor trail, key/mouse translation
 - Task 11: App + terminal main loop (input thread, socket wakeups, which-key timing, trail ticks), pickers (files/buffers/themes; nucleo or host fzf with fallback; live theme preview), mouse (click/drag/scroll), bracketed paste, host commands (:lua, :source, :theme, :messages)
 - Task 12: CLI (`orbit [--clean] [FILES]`, `orbit ctl`), panic hook restores the terminal + saves unsaved buffers, `:recover` / `:recover-clear`
+- Smoke run (2026-12-21, own Rex tab, `orbit --clean demo.rs`): renders file + gutter + statusline; `wd` deletes `fn `; `u` restores; `<space>` which-key after delay; `<space>t` theme picker filters + previews gruvbox; `:vs` split with separator; `:q` refuses unsaved; `:q!` exits and restores the terminal; socket file cleaned up
 
 ## Doing
-- Task 11 step 6: manual smoke run in my own pane
+- Task 13: release workflow, README, final opus review
 
 ## Next
-- Task 8 built-in Lua (keymap/statusline), 9 socket + orbit ctl, 10 TUI, 11 main loop + pickers, 12 CLI/recovery, 13 release + docs
+- Follow-up: `[+]` should clear when undo returns to the saved revision (needs a saved marker in History that survives undo groups)
+- Follow-up: `:w <path>` on a scratch buffer should detect syntax
 
 ## Decisions taken for Sam (open items, sensible defaults)
 - Default shipped theme: `terminal` until Sam picks one.

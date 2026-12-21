@@ -2,11 +2,91 @@
 
 A modal terminal text editor where the shell and the buffer merge. Helix-style
 selection → action with multiple cursors, Emacs-style hackability in Lua, and
-agent-native state.
+agent-native state over a local socket.
 
-Status: early development (Milestone 1, core editor). Design:
+Status: **Milestone 1 (core editor)**. Design:
 [docs/superpowers/specs/2026-12-21-orbit-design.md](docs/superpowers/specs/2026-12-21-orbit-design.md).
+
+## Install from source
+
+```sh
+git clone https://github.com/lubabs770/orbit && cd orbit
+cargo build --release
+./target/release/orbit README.md
+```
+
+Rust 1.85+ and a C compiler (LuaJIT and the tree-sitter grammars are built in).
+Orbit finds its `runtime/` folder next to the binary, in `../share/orbit/runtime`,
+or through `ORBIT_RUNTIME`.
+
+```
+orbit [--clean] [FILES..]   edit files (--clean skips your config)
+orbit ctl <...>             talk to a running orbit
+```
+
+## Keys
+
+Helix's keymap: select first, then act. Every key runs a named command, and
+`:` accepts any command name.
+
+| Keys | What |
+| --- | --- |
+| `h j k l`, `w b e`, `W B E` | move / select by word |
+| `gg ge gh gl gs`, `G` | file start/end, line start/end/first char, go to line |
+| `f t F T` + char | find on the line |
+| `x`, `%`, `s`, `<A-s>` | select line, all, by regex, split into lines |
+| `C`, `<A-C>`, `,`, `;` | add a cursor below/above, keep primary, collapse |
+| `/ n N` | search |
+| `d c y p P r ~` | delete, change, yank, paste, replace char, toggle case |
+| `i a I A o O` | insert modes |
+| `u U` | undo, redo |
+| `v` | select mode (extend) |
+| `<space>f b t` | pick a file, buffer, theme |
+| `<space>w…`, `<C-w>…` | windows: `v` split, `s` split, `w` next, `q` close, `o` only |
+| `<space>F`, `<space>q` | open a floating scratch, close it |
+| `:w :q :q! :wq :e :vs :sp :theme :lua :source :messages` | the usual |
+
+Counts work (`3w`, `2f,`). A which-key panel shows the next keys after a prefix.
+
+## Configure
+
+Config lives in `~/.config/orbit/init.lua` (`$XDG_CONFIG_HOME`, `%APPDATA%\orbit`
+on Windows). Modules go in `~/.config/orbit/lua/`, themes in
+`~/.config/orbit/themes/`. Orbit's own Lua is in `runtime/lua/`: read it, copy
+it, override it.
+
+```lua
+orbit.option.set("theme", "onedark")
+orbit.option.set("line_numbers", "relative")
+orbit.keymap.set("normal", "<space>h", function(ctx)
+  orbit.message("hello x" .. ctx.count)
+end, { desc = "say hello" })
+orbit.on("buffer.saved", function(ev) orbit.message("saved " .. ev.buffer:name()) end)
+```
+
+The full API: [docs/lua-api.md](docs/lua-api.md). Themes use Helix's format; the
+built-in `terminal` theme follows your terminal's own colours.
+
+## Talk to it: `orbit ctl`
+
+Each Orbit listens on a private local socket and sets `ORBIT_SOCKET` for the
+programs it starts. JSON-RPC 2.0, one object per line.
+
+```sh
+orbit ctl state                     # mode, buffers, views, selections
+orbit ctl commands                  # every command name
+orbit ctl run move.down             # run any command
+orbit ctl read 1                    # a buffer's text
+orbit ctl sel get                   # the focused view's selections
+orbit ctl raw buffer.edit '{"id":1,"from":0,"to":0,"text":"hi"}'
+```
+
+## Crashes
+
+If Orbit panics, it restores the terminal and saves unsaved buffers. Next time,
+`:recover` opens them and `:recover-clear` discards them. Saves are atomic.
 
 ## License
 
 Licensed under either of [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT) at your option.
+Themes in `runtime/themes/` are ported from Helix and remain under MPL-2.0.
