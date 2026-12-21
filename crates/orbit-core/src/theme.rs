@@ -173,9 +173,53 @@ fn parse_style(v: &toml::Value, palette: &HashMap<String, Color>) -> Result<Styl
     Ok(st)
 }
 
+fn read_table(name: &str, dirs: &[PathBuf]) -> Result<toml::Table, String> {
+    for d in dirs {
+        let p = d.join(format!("{name}.toml"));
+        if p.is_file() {
+            let src = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            return src
+                .parse()
+                .map_err(|e: toml::de::Error| format!("{}: {e}", p.display()));
+        }
+    }
+    Err(format!("theme not found: {name}"))
+}
+
+/// A theme's table with its `inherits` chain merged in: the child's keys
+/// win, palettes merge key by key.
+fn load_table(name: &str, dirs: &[PathBuf], depth: usize) -> Result<toml::Table, String> {
+    let mut child = read_table(name, dirs)?;
+    let Some(parent) = child
+        .remove("inherits")
+        .and_then(|v| v.as_str().map(String::from))
+    else {
+        return Ok(child);
+    };
+    if depth >= 4 {
+        return Err(format!("theme {name}: inherits nested too deeply"));
+    }
+    let mut merged = load_table(&parent, dirs, depth + 1)?;
+    for (k, v) in child {
+        match (k.as_str(), merged.get_mut("palette"), v) {
+            ("palette", Some(toml::Value::Table(base)), toml::Value::Table(over)) => {
+                base.extend(over)
+            }
+            (_, _, v) => {
+                merged.insert(k, v);
+            }
+        }
+    }
+    Ok(merged)
+}
+
 impl Theme {
     pub fn from_toml(name: &str, src: &str) -> Result<Theme, String> {
         let root: toml::Table = src.parse().map_err(|e: toml::de::Error| e.to_string())?;
+        Self::from_table(name, root)
+    }
+
+    fn from_table(name: &str, root: toml::Table) -> Result<Theme, String> {
         let mut palette = HashMap::new();
         if let Some(toml::Value::Table(p)) = root.get("palette") {
             for (k, v) in p {
@@ -294,7 +338,8 @@ impl Theme {
         }
     }
 
-    /// Loads `name` from the first directory that has `<name>.toml`.
+    /// Loads `name` from the first directory that has `<name>.toml`,
+    /// following Helix's `inherits = "parent"`.
     pub fn load(
         name: &str,
         dirs: &[PathBuf],
@@ -303,15 +348,7 @@ impl Theme {
         if name == "terminal" {
             return Ok(Theme::terminal(palette));
         }
-        for d in dirs {
-            let p = d.join(format!("{name}.toml"));
-            if p.is_file() {
-                let src =
-                    std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                return Theme::from_toml(name, &src);
-            }
-        }
-        Err(format!("theme not found: {name}"))
+        Self::from_table(name, load_table(name, dirs, 0)?)
     }
 
     /// Theme names available in `dirs`, plus `terminal`.
@@ -391,6 +428,28 @@ pink = "#ff00aa"
                 assert!(matches!(c, Color::Indexed(_)), "{k} uses {c:?}");
             }
         }
+    }
+
+    #[test]
+    fn inherits_merges_parent_and_palette() {
+        let dir = std::env::temp_dir().join(format!("orbit-themes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("base.toml"), "keyword = \"accent\"\ncomment = \"dim\"\n[palette]\naccent = \"#ff0000\"\ndim = \"#111111\"\n").unwrap();
+        std::fs::write(
+            dir.join("kid.toml"),
+            "inherits = \"base\"\ncomment = \"#222222\"\n[palette]\naccent = \"#00ff00\"\n",
+        )
+        .unwrap();
+        let t = Theme::load("kid", std::slice::from_ref(&dir), None).unwrap();
+        assert_eq!(
+            t.get("keyword").fg,
+            Some(Color::Rgb(0, 255, 0)),
+            "palette override reaches inherited styles"
+        );
+        assert_eq!(t.get("comment").fg, Some(Color::Rgb(0x22, 0x22, 0x22)));
+        std::fs::write(dir.join("loop.toml"), "inherits = \"loop\"\n").unwrap();
+        assert!(Theme::load("loop", std::slice::from_ref(&dir), None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

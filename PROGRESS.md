@@ -25,9 +25,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Perf on a 50k-line Rust file (debug build): open 55 ms, frame ~2 ms, edits 3-9 ms; a syntax error at the top used to cost 1.4 s per key, now capped at 50 ms (reparse budget, old tree kept) + tree-sitter/LuaJIT optimised in dev builds
 - Dogfooding: seeded random editing on Orbit's own sources (7,200 steps over Rust/Lua/TOML/Markdown: selections valid, undo-all restores the file exactly, redo-all returns) and through the full app (600 steps incl. prompts, pickers, splits, floats, rendered at 3x3..200x60). No new bugs beyond the review's.
 - System clipboard: `<space>y` copy, `<space>p`/`<space>P` paste; pbcopy/wl-copy/xclip/xsel/clip.exe, OSC 52 fallback for SSH; no new crates; verified live on macOS
+- Themes: 36 shipped (32 more ported from Helix: tokyonight, nord, dracula, catppuccin x4, rose_pine x3, kanagawa, everforest, ayu x3, github, monokai, solarized, modus, …) + `inherits` support
 
 ## Doing
-- M1 hardening: more themes, markdown
+- M1 hardening: markdown
 
 ## Next
 - Follow-up: SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
@@ -35,7 +36,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 ## Decisions taken for Sam (open items, sensible defaults)
 - Default shipped theme: `terminal` until Sam picks one.
 - M1 grammars statically linked (rust, lua, python, markdown, toml, json); dynamic runtime/grammars is a follow-up.
-- M1 ships 4 ported Helix themes; bulk port is a follow-up.
+- 36 Helix themes shipped; the remaining ~150 are a follow-up.
 - Lua picker backends cut from M1 (opus: per-keystroke sync Lua, undefined shape); nucleo + fzf only.
 - Socket protection on Unix: private 0700 folder (macOS can't set socket file modes).
 - LuaJIT's JIT compiler is off so runaway-loop protection works (interpreter is fast enough for config).
