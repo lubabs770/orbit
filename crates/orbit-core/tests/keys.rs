@@ -25,7 +25,7 @@ fn insert_and_append() {
     keys("#[a|]#", "ix<esc>", "x#[|a]#");
     keys("#[a|]#b", "ax<esc>", "#[ax|]#b");
     keys("#[h|]#ello", "Ax<esc>", "hello#[x|]#");
-    keys("#[h|]#ello\n", "Ax<esc>", "hellox#[\n|]#");
+    keys("#[h|]#ello\n", "Ax<esc>", "hello#[x|]#\n");
 }
 
 #[test]
@@ -172,4 +172,81 @@ fn quit_refuses_unsaved() {
     assert!(ed.last_message().unwrap().text.contains("unsaved"));
     feed(&mut ed, ":q!<ret>");
     assert!(ed.should_quit);
+}
+
+// ---- regressions from the opus core review ----
+
+#[test]
+fn buffer_created_mid_group_still_gets_separate_undo_steps() {
+    let mut ed = editor("#[a|]#");
+    feed(&mut ed, "i");
+    ed.run_native("float.open_scratch", &vec![]).unwrap();
+    feed(&mut ed, "<esc>ix<esc>iy<esc>u");
+    assert_eq!(ed.text().to_string(), "x");
+}
+
+#[test]
+fn find_keeps_count() {
+    keys("#[a|]#,b,c,d", "2f,", "#[a,b,|]#c,d");
+}
+
+#[test]
+fn many_copies_below_are_linear() {
+    let text: String = (0..40).map(|i| format!("line{i}\n")).collect();
+    let mut ed = editor(&format!("#[l|]#{}", &text[1..]));
+    let start = std::time::Instant::now();
+    feed(&mut ed, "30C");
+    assert!(
+        start.elapsed().as_secs() < 2,
+        "30C took {:?}",
+        start.elapsed()
+    );
+    assert_eq!(ed.selection().len(), 31);
+}
+
+#[test]
+fn insert_prefix_falls_back_to_text() {
+    let mut ed = editor("#[a|]#");
+    ed.keymaps.set(
+        "insert",
+        &orbit_core::Key::parse_seq("jk").unwrap(),
+        "mode.normal",
+    );
+    feed(&mut ed, "ija<esc>");
+    assert_eq!(ed.text().to_string(), "jaa");
+    feed(&mut ed, "ijk");
+    assert_eq!(ed.mode, orbit_core::Mode::Normal);
+}
+
+#[test]
+fn join_with_several_cursors() {
+    keys("#[a|]#\nb\n#(c|)#\nd", "J", "#[a|]# b\n#(c|)# d");
+}
+
+#[test]
+fn huge_count_does_not_hang() {
+    keys("#[a|]#bc", "99999999999l", "ab#[c|]#");
+    keys("#[a|]#\nb", "99999999999x", "#[a\nb|]#");
+}
+
+#[test]
+fn multi_cursor_insert_does_not_absorb_neighbour() {
+    keys("#[a|]##(b|)#c", "ix<esc>", "x#[|a]#x#(|b)#c");
+}
+
+#[test]
+fn copy_below_from_newline_cursor() {
+    keys("ab#[\n|]#cd\nef", "C", "ab#(\n|)#cd#[\n|]#ef");
+}
+
+#[test]
+fn open_line_keeps_crlf() {
+    keys("#[a|]#b\r\nc\r\n", "ox<esc>", "ab\r\n#[x|]#\r\nc\r\n");
+}
+
+#[test]
+fn append_line_end_then_escape_lands_on_typed_char() {
+    keys("#[a|]#b\ncd", "Ax<esc>", "ab#[x|]#\ncd");
+    keys("#[a|]#\nb", "ox<esc>", "a\n#[x|]#\nb");
+    keys("#[a|]#b\ncd", "A<esc>", "a#[b|]#\ncd");
 }

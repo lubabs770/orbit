@@ -189,6 +189,20 @@ impl Keymaps {
         node.command = Some(command.to_string());
     }
 
+    /// Removes a binding; returns whether one existed.
+    pub fn remove(&mut self, mode: &str, keys: &[Key]) -> bool {
+        let Some(mut node) = self.modes.get_mut(mode) else {
+            return false;
+        };
+        for k in keys {
+            match node.children.get_mut(k) {
+                Some(n) => node = n,
+                None => return false,
+            }
+        }
+        node.command.take().is_some()
+    }
+
     /// Names a prefix group (shown by which-key), e.g. `<space>w` → "window".
     pub fn group(&mut self, mode: &str, prefix: &[Key], label: &str) {
         let mut node = self.modes.entry(mode.to_string()).or_default();

@@ -246,11 +246,15 @@ pub fn move_horizontal(
 ) -> Range {
     let mut pos = range.cursor(text);
     for _ in 0..count {
-        pos = if forward {
+        let next = if forward {
             next_grapheme(text, pos)
         } else {
             prev_grapheme(text, pos)
         };
+        if next == pos {
+            break;
+        }
+        pos = next;
     }
     // Never land on the phantom position past the final newline.
     pos = pos.min(text.len_chars());

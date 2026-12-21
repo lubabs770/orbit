@@ -6,3 +6,5 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+orbit-core.workspace = true
+mlua.workspace = true

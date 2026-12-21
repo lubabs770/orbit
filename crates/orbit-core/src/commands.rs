@@ -221,17 +221,29 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
     ("mode.append_line_end", "append at line end", |e, _| {
         line_pos_raw(e, movement::line_end);
         e.set_mode(Mode::Insert);
+        e.insert_append = true;
         Ok(())
     }),
     ("mode.normal", "normal mode", |e, _| {
         e.pending_keys.clear();
         if e.mode == Mode::Insert && std::mem::take(&mut e.insert_append) {
             let t = e.text().clone();
+            let ts = t.slice(..);
             let s = e.selection().transform(|r| {
-                if r.anchor < r.head && r.len() > 1 {
-                    Range::new(r.anchor, prev_grapheme(t.slice(..), r.head))
+                if r.anchor < r.head && next_grapheme(ts, r.anchor) < r.head {
+                    Range::new(r.anchor, prev_grapheme(ts, r.head))
                 } else {
-                    r
+                    // A cursor left on a line ending (after `A`, `o`, `O`)
+                    // moves back onto the last char typed.
+                    let c = r.cursor(ts);
+                    let on_eol =
+                        c >= ts.len_chars() || crate::graphemes::is_line_ending(ts.char(c));
+                    let line_start = ts.line_to_char(ts.char_to_line(c.min(ts.len_chars())));
+                    if on_eol && c > line_start {
+                        Range::point(prev_grapheme(ts, c))
+                    } else {
+                        r
+                    }
                 }
             });
             e.set_selection(s);
@@ -535,9 +547,9 @@ fn select_line(e: &mut Editor) -> R {
         let (start, end) = (line_start(start_line), line_start(end_line + 1));
         let mut last = end_line + 1;
         if r.from() == start && r.to() == end && r.to() > r.from() {
-            last += n;
+            last = last.saturating_add(n);
         } else {
-            last += n - 1;
+            last = last.saturating_add(n - 1);
         }
         Range::new(start, line_start(last))
     });
@@ -612,40 +624,56 @@ fn copy_vertical(e: &mut Editor, down: bool) -> R {
         let l = t.char_to_line(pos.min(t.len_chars()));
         (l, pos - t.line_to_char(l))
     };
+    let place = |l: usize, c: usize| (t.line_to_char(l) + c).min(movement::line_end(t, l));
+    let shift = |l: usize| {
+        if down {
+            (l < last).then(|| l + 1)
+        } else {
+            l.checked_sub(1)
+        }
+    };
+    // Copy a range onto the next line using the chars it covers (not the
+    // raw head, which for a range ending on `\n` is on the next line).
+    let copy = |r: &Range| -> Option<Range> {
+        let first = if r.is_backward() { r.head } else { r.from() };
+        let last_char = r.cursor(t).max(first);
+        let (first, last_char) = if r.is_backward() {
+            (r.head, prev_grapheme(t, r.anchor).max(r.head))
+        } else {
+            (first, last_char)
+        };
+        let ((fl, fc), (ll, lc)) = (at(first), at(last_char));
+        let (fl2, ll2) = (shift(fl)?, shift(ll)?);
+        let (a, b) = (place(fl2, fc), place(ll2, lc));
+        let end = next_grapheme(t, b).max(a);
+        Some(if r.is_backward() {
+            Range::new(end, a)
+        } else {
+            Range::new(a, end)
+        })
+    };
     let mut ranges: Vec<Range> = sel.ranges().to_vec();
     let mut primary = sel.primary_index();
+    let mut frontier: Vec<(Range, bool)> = sel
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (*r, i == primary))
+        .collect();
     for _ in 0..n {
-        let mut added = Vec::new();
-        let mut new_primary = None;
-        for (i, r) in ranges.iter().enumerate() {
-            let ((al, ac), (hl, hc)) = (at(r.anchor), at(r.head));
-            let shift = |l: usize| {
-                if down {
-                    (l < last).then(|| l + 1)
-                } else {
-                    l.checked_sub(1)
+        let mut next = Vec::new();
+        for (r, is_primary) in &frontier {
+            if let Some(nr) = copy(r) {
+                if *is_primary {
+                    primary = ranges.len();
                 }
-            };
-            let (Some(al2), Some(hl2)) = (shift(al), shift(hl)) else {
-                continue;
-            };
-            let place = |l: usize, c: usize| {
-                let s = t.line_to_char(l);
-                (s + c).min(movement::line_end(t, l))
-            };
-            let nr = Range::new(place(al2, ac), place(hl2, hc));
-            if i == primary {
-                new_primary = Some(ranges.len() + added.len());
+                ranges.push(nr);
+                next.push((nr, *is_primary));
             }
-            added.push(nr);
         }
-        if added.is_empty() {
+        if next.is_empty() {
             break;
         }
-        ranges.extend(added);
-        if let Some(p) = new_primary {
-            primary = p;
-        }
+        frontier = next;
     }
     e.set_selection(Selection::new(ranges, primary));
     Ok(())
@@ -853,15 +881,20 @@ fn open_line(e: &mut Editor, below: bool) -> R {
     let mut changes = Vec::new();
     for l in &lines {
         let indent = line_indent(ts, *l);
+        let nl = if ts.line(*l).to_string().ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         if below {
             changes.push((
                 movement::line_end(ts, *l),
                 movement::line_end(ts, *l),
-                Some(format!("\n{indent}")),
+                Some(format!("{nl}{indent}")),
             ));
         } else {
             let s = ts.line_to_char(*l);
-            changes.push((s, s, Some(format!("{indent}\n"))));
+            changes.push((s, s, Some(format!("{indent}{nl}"))));
         }
     }
     let cs = ChangeSet::from_changes(t.len_chars(), changes.clone());
@@ -870,10 +903,11 @@ fn open_line(e: &mut Editor, below: bool) -> R {
         .map(|(p, _, s)| {
             let s = s.as_ref().unwrap();
             let start = cs.map_pos(*p, Assoc::Before);
+            let nl_len = if s.contains("\r\n") { 2 } else { 1 };
             let cursor = if below {
                 start + s.chars().count()
             } else {
-                start + s.chars().count() - 1
+                start + s.chars().count() - nl_len
             };
             Range::point(cursor)
         })
@@ -883,6 +917,7 @@ fn open_line(e: &mut Editor, below: bool) -> R {
         selection: Some(Selection::new(ranges, 0)),
     });
     e.set_mode(Mode::Insert);
+    e.insert_append = true;
     Ok(())
 }
 
@@ -930,20 +965,28 @@ fn join(e: &mut Editor) -> R {
     let t = e.text().clone();
     let ts = t.slice(..);
     let last = movement::line_count(ts).saturating_sub(1);
-    let mut lines = selected_lines(e);
-    if lines.len() > 1 {
-        lines.pop();
+    // Per range: a one-line range joins with the next line; a multi-line
+    // range joins its own lines.
+    let mut lines = Vec::new();
+    for r in e.selection().iter() {
+        let a = ts.char_to_line(r.from());
+        let b = ts.char_to_line(r.to().saturating_sub(1).max(r.from()));
+        if a == b {
+            lines.push(a);
+        } else {
+            lines.extend(a..b);
+        }
     }
+    lines.sort_unstable();
+    lines.dedup();
     let mut changes = Vec::new();
     for l in lines {
         if l >= last {
             continue;
         }
         let end = movement::line_end(ts, l);
-        let next_start = ts.line_to_char(l + 1);
         let nb = movement::first_nonblank(ts, l + 1);
         let next_empty = nb == movement::line_end(ts, l + 1);
-        let _ = next_start;
         changes.push((
             end,
             nb,
@@ -975,12 +1018,7 @@ fn insert_newline(e: &mut Editor) -> R {
         })
         .collect();
     let cs = ChangeSet::from_changes(t.len_chars(), changes);
-    let new_sel = sel.transform(|r| {
-        Range::new(
-            cs.map_pos(r.anchor, Assoc::After),
-            cs.map_pos(r.head, Assoc::After),
-        )
-    });
+    let new_sel = sel.transform(|r| crate::editor::map_insert_range(&cs, r, ts));
     e.apply(Transaction {
         changes: cs,
         selection: Some(new_sel),

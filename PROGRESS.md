@@ -6,18 +6,27 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Design spec approved; repo initialised (personal, noreply identity verified on GitHub)
 - Task 1: workspace scaffold + CI (green on macOS/Linux/Windows)
 - Task 2: selection primitives
-- Task 3: changesets, transactions, linear undo history (opus review pending)
+- Task 3: changesets, transactions, undo history with undo groups
+- Opus plan review applied (plan has a "Changes from the opus plan review" section)
+- Task 4: editor state, Helix motions + ~80 commands, keymap trie, splits + nested floats, keystroke test harness (47 tests)
+- Task 5: tree-sitter (rust, lua, python, toml, json), incremental reparse, highlight spans
+- Task 6: themes — Helix format, 4 ported Helix themes (onedark, gruvbox, catppuccin_mocha, solarized_light) + live `terminal` theme
+- Opus core review: 8 bugs found + fixed with regression tests (nested-group history, `2f` count, exponential `NC`, insert-mode prefix keys, multi-cursor `J`, huge counts hanging, neighbour-absorbing multi-cursor insert, `C` from a newline cursor), plus CRLF `o` and cursor-after-`A`/`o`
+- Task 7: Lua runtime (LuaJIT): commands, keymaps, hooks, defer, buffer/view handles, options, modes; API reviewed by opus, docs/lua-api.md updated (byte offsets, ctx tables, dotted event names)
 
 ## Doing
-- Task 4: editor state, motions, Helix command set, keystroke test harness
+- Task 8: built-in Lua (keymap, statusline, which-key)
 
 ## Next
-- Apply opus plan review findings; Tasks 5-13
+- Task 8 built-in Lua (keymap/statusline), 9 socket + orbit ctl, 10 TUI, 11 main loop + pickers, 12 CLI/recovery, 13 release + docs
 
 ## Decisions taken for Sam (open items, sensible defaults)
 - Default shipped theme: `terminal` until Sam picks one.
 - M1 grammars statically linked (rust, lua, python, markdown, toml, json); dynamic runtime/grammars is a follow-up.
-- M1 ships 3-4 ported Helix themes; bulk port is a follow-up.
+- M1 ships 4 ported Helix themes; bulk port is a follow-up.
+- Lua picker backends cut from M1 (opus: per-keystroke sync Lua, undefined shape); nucleo + fzf only.
+- Lua offsets are bytes, not chars (matches Lua strings).
+- Markdown highlighting cut from M1 (needs the inline grammar); follow-up.
 
 ## Blockers
 - (none) — note: Fable unavailable, consults use opus.

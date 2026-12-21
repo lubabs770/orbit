@@ -166,21 +166,25 @@ pub enum Dispatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "event", rename_all = "kebab-case")]
+#[serde(tag = "event")]
 pub enum EditorEvent {
+    #[serde(rename = "buffer.changed")]
     BufferChanged { buffer: BufferId },
+    #[serde(rename = "mode.changed")]
     ModeChanged { mode: String },
+    #[serde(rename = "buffer.opened")]
     BufferOpened { buffer: BufferId },
+    #[serde(rename = "buffer.saved")]
     BufferSaved { buffer: BufferId },
 }
 
 impl EditorEvent {
     pub fn name(&self) -> &'static str {
         match self {
-            EditorEvent::BufferChanged { .. } => "buffer-changed",
-            EditorEvent::ModeChanged { .. } => "mode-changed",
-            EditorEvent::BufferOpened { .. } => "buffer-opened",
-            EditorEvent::BufferSaved { .. } => "buffer-saved",
+            EditorEvent::BufferChanged { .. } => "buffer.changed",
+            EditorEvent::ModeChanged { .. } => "mode.changed",
+            EditorEvent::BufferOpened { .. } => "buffer.opened",
+            EditorEvent::BufferSaved { .. } => "buffer.saved",
         }
     }
 }
@@ -208,8 +212,6 @@ pub enum LineNumbers {
 pub enum PickerBackend {
     Nucleo,
     Fzf,
-    /// Registered from Lua.
-    Custom(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -275,6 +277,7 @@ pub struct Editor {
     pub last_search: Option<String>,
     /// Insert mode was entered by append (`a`); leaving it shrinks back.
     pub insert_append: bool,
+    pub custom_modes: std::collections::HashSet<String>,
     group_depth: usize,
     next_id: u32,
 }
@@ -308,6 +311,7 @@ impl Editor {
             should_quit: false,
             last_search: None,
             insert_append: false,
+            custom_modes: Default::default(),
             group_depth: 0,
             next_id: 1,
         };
@@ -332,7 +336,8 @@ impl Editor {
             .and_then(|p| crate::syntax::LanguageId::detect(p, &text))
             .and_then(|lang| crate::syntax::Syntax::new(lang, &text));
         let mut history = History::default();
-        for _ in 0..self.group_depth {
+        if self.group_depth > 0 {
+            // Editor::end_group closes buffer groups once, at depth 0.
             history.begin_group();
         }
         self.buffers.insert(
@@ -453,6 +458,7 @@ impl Editor {
             return;
         }
         if mode == Mode::Insert {
+            self.insert_append = false;
             self.begin_group();
         } else if self.mode == Mode::Insert {
             self.end_group();
@@ -559,7 +565,10 @@ impl Editor {
                 v.selection = v.selection.ensure_invariants(b.text.slice(..), insert);
             }
         }
-        self.count = None;
+        // A command waiting for a char (`2f`) keeps its count for the char.
+        if self.await_char.is_none() {
+            self.count = None;
+        }
     }
 
     pub fn take_count(&mut self) -> usize {
@@ -682,8 +691,24 @@ impl Editor {
             }
             Lookup::Prefix(_) => Dispatch::Pending,
             Lookup::None => {
-                self.pending_keys.clear();
+                let pending = std::mem::take(&mut self.pending_keys);
                 self.count = None;
+                if self.mode == Mode::Insert {
+                    // An unfinished insert-mode sequence (e.g. `j` of `jk`)
+                    // was really text: type it.
+                    let text: String = pending
+                        .iter()
+                        .filter(|k| !k.mods.ctrl && !k.mods.alt)
+                        .filter_map(|k| match k.code {
+                            KeyCode::Char(c) => Some(c),
+                            _ => None,
+                        })
+                        .collect();
+                    if !text.is_empty() {
+                        self.insert_text(&text);
+                        return Dispatch::Handled;
+                    }
+                }
                 Dispatch::Ignored
             }
         }
@@ -810,12 +835,7 @@ impl Editor {
             doc.len_chars(),
             points.iter().map(|p| (*p, *p, Some(text.to_string()))),
         );
-        let new_sel = sel.transform(|r| {
-            Range::new(
-                cs.map_pos(r.anchor, Assoc::After),
-                cs.map_pos(r.head, Assoc::After),
-            )
-        });
+        let new_sel = sel.transform(|r| map_insert_range(&cs, r, slice));
         self.apply(Transaction {
             changes: cs,
             selection: Some(new_sel),
@@ -850,8 +870,20 @@ impl Editor {
         }
     }
 
+    /// Takes queued events, merging repeats of the same event.
     pub fn drain_events(&mut self) -> Vec<EditorEvent> {
-        std::mem::take(&mut self.events)
+        let mut out: Vec<EditorEvent> = Vec::new();
+        for ev in std::mem::take(&mut self.events) {
+            if !out.contains(&ev) {
+                out.push(ev);
+            }
+        }
+        out
+    }
+
+    /// Modes that exist: the built-ins plus any defined from Lua.
+    pub fn mode_exists(&self, name: &str) -> bool {
+        matches!(name, "normal" | "insert" | "select") || self.custom_modes.contains(name)
     }
 
     /// Splits the focused view; the new view shows the same buffer.
@@ -877,6 +909,21 @@ impl Editor {
     pub fn alloc_view_for(&mut self, buffer: BufferId) -> ViewId {
         self.new_view(buffer)
     }
+}
+
+/// Maps a range through text typed at block cursors: the head moves past
+/// the typed text; the anchor does too only when it sits on the range's own
+/// cursor, so a neighbouring cursor's text is never absorbed.
+pub fn map_insert_range(cs: &ChangeSet, r: Range, before: ropey::RopeSlice) -> Range {
+    let assoc = if r.anchor == r.cursor(before) {
+        Assoc::After
+    } else {
+        Assoc::Before
+    };
+    Range::new(
+        cs.map_pos(r.anchor, assoc),
+        cs.map_pos(r.head, Assoc::After),
+    )
 }
 
 fn absolutize(p: &Path) -> PathBuf {

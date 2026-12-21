@@ -14,55 +14,78 @@ Errors never crash Orbit. A failing command or hook shows a message, and
 the full error goes to the `*messages*` buffer.
 
 ## orbit.api_version
-`1`. Stable for every Orbit 1.x release.
+`1`. Stable for every Orbit 1.x release, except sections marked
+**experimental**.
+
+## Numbers
+- Lines, columns and list positions are **1-based**.
+- Text offsets are **0-based byte offsets** (gaps between bytes), matching
+  `string.find`/`string.sub` on `buf:text()` minus one. An offset inside a
+  multi-byte character is an error.
 
 ## Commands
 ```lua
-orbit.command.define("hello", function(args, count)
-  orbit.message("hello " .. (args[1] or "world") .. " x" .. count)
+orbit.command.define("hello", function(ctx)
+  -- ctx.args (list of strings), ctx.count (>= 1), ctx.count_given (bool);
+  -- more fields may be added later
+  orbit.message("hello " .. (ctx.args[1] or "world") .. " x" .. ctx.count)
 end, { desc = "say hello" })
 
-orbit.command.run("move.word.next_start")       -- any command, by name
-orbit.command.run("file.open", "README.md")      -- extra values become args
-orbit.command.list()                             -- { {name=, desc=}, ... }
+orbit.command.run("move.word.next_start")              -- any command, by name
+orbit.command.run("file.open", { "README.md" })        -- args
+orbit.command.run("move.down", nil, { count = 3 })     -- count
+orbit.command.list()                                   -- { {name=, desc=}, ... }
 ```
 Everything a command does is one undo step, including edits made by
-commands it runs.
+commands it runs and by hooks it triggers. A failing `command.run` raises a
+Lua error, so `pcall` works.
 
 ## Keys
 ```lua
-orbit.keymap.set("normal", "<space>h", "hello")              -- command name
-orbit.keymap.set("normal", "<space>x", function() ... end)   -- or a function
-orbit.keymap.group("normal", "<space>g", "git")              -- which-key label
+orbit.keymap.set("normal", "<space>h", "hello")                 -- command name
+orbit.keymap.set("normal", "<space>x", function(ctx) end, { desc = "do x" })
+orbit.keymap.group("normal", "<space>g", "git")                 -- which-key label
+orbit.keymap.del("normal", "<space>h")
 ```
 Notation: plain characters, `<space> <ret> <esc> <tab> <bs> <del> <lt> <gt>
 <left> <right> <up> <down> <home> <end> <pgup> <pgdn> <F1>`, and modifiers
-`<C-x> <A-x> <S-x>`. Modes: `"normal" "insert" "select"` or any name you
-make up (switch with `orbit.mode.set(name)`).
+`<C-x> <A-x> <S-x>`. Modes: `"normal" "insert" "select"`, or your own
+after `orbit.mode.define(name)`.
 
 ## Events
 ```lua
-orbit.on("buffer-changed", function(ev) end)  -- ev.buffer
-orbit.on("mode-changed",   function(ev) end)  -- ev.mode
-orbit.on("buffer-opened",  function(ev) end)
-orbit.on("buffer-saved",   function(ev) end)
+local id = orbit.on("buffer.changed", function(ev) end)  -- ev.buffer (handle)
+orbit.on("mode.changed",  function(ev) end)              -- ev.mode
+orbit.on("buffer.opened", function(ev) end)              -- ev.buffer
+orbit.on("buffer.saved",  function(ev) end)              -- ev.buffer
+orbit.off(id)
+orbit.defer(function() end)   -- run after the current command finishes
 ```
+Hooks run after the command that caused the event, never in the middle of
+it. Repeated events from one command are merged. Payload fields may be
+added later.
 
 ## Buffers and views (handles by id)
 ```lua
 local buf = orbit.buffer.current()     -- or orbit.buffer.get(id)
-buf.id, buf:path(), buf:language(), buf:modified(), buf:line_count()
+orbit.buffer.list()
+buf.id, buf:path(), buf:name(), buf:language(), buf:modified()
+buf:line_count(), buf:len()            -- len in bytes
 buf:text()                             -- whole text
-buf:line(n)                            -- 1-based line, without the newline
-buf:edit(from, to, text)               -- 0-based char offsets, one undo step
+buf:line(n)                            -- line n, without the newline
+buf:edit(from, to, text)               -- byte offsets
+buf:edit({ {from, to, text}, ... })    -- many at once, original offsets
+buf:offset_to_pos(o)                   -- line, col (col in bytes, 1-based)
+buf:pos_to_offset(line, col)
 
-local view = orbit.view.current()
+local view = orbit.view.current()      -- or orbit.view.get(id)
 view.id, view:buffer()                 -- a buffer handle
-view:selections()                      -- { {anchor=, head=}, ... }, 0-based chars
-view:primary()                         -- index (1-based) of the primary range
+view:selections()                      -- { {anchor=, head=}, ... } byte offsets
+view:primary()                         -- index of the primary range
 view:set_selections(list, primary)
 ```
-A handle whose buffer or view was closed raises an error when used.
+Edits join the current command's undo step. Handles compare with `==`. A
+handle whose buffer or view was closed raises an error when used.
 
 ## Options
 ```lua
@@ -71,15 +94,20 @@ orbit.option.get("which_key_delay_ms")   -- 400
 ```
 `theme`, `theme_background` (`"terminal"` or a colour), `which_key`,
 `which_key_delay_ms`, `line_numbers` (`"absolute" "relative" "off"`),
-`soft_wrap`, `buffer_tabs`, `picker_backend` (`"nucleo" "fzf"` or a
-registered name), `cursor_trail`, `cursor_trail_len`, `cursor_trail_ms`,
+`soft_wrap`, `buffer_tabs`, `picker_backend` (`"nucleo" "fzf"`), `cursor_trail`, `cursor_trail_len`, `cursor_trail_ms`,
 `mouse`, `tab_width`, `scrolloff`.
 
 ## Misc
 ```lua
 orbit.message("text")            -- statusline + *messages*
+orbit.message("bad", "error")
 orbit.mode.get()                 -- "normal"
 orbit.mode.set("select")
-orbit.picker.register_backend("mine", function(items, query) return ranked end)
-orbit.statusline.left / .right   -- lists of functions returning text or {text=, style=}
+```
+
+## Statusline (experimental)
+```lua
+-- functions get the view being drawn and return text or {text=, style=}
+table.insert(orbit.statusline.left, function(view) return view:buffer():name() end)
+orbit.statusline.right
 ```
