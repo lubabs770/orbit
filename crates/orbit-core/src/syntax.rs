@@ -1,29 +1,295 @@
-//! Tree-sitter syntax trees and highlight spans (filled in by Task 5).
+//! Tree-sitter syntax trees and highlight spans.
+//!
+//! M1 links a few grammars statically; loading them from `runtime/grammars/`
+//! is a follow-up.
 
+use std::ops::Range as ByteRange;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use ropey::Rope;
+use streaming_iterator::StreamingIterator;
+use tree_sitter::{InputEdit, Language, Parser, Point, Query, QueryCursor, Tree};
 
 use crate::transaction::EditSpan;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LanguageId {
     Rust,
+    Lua,
+    Python,
+    Toml,
+    Json,
 }
 
 impl LanguageId {
-    pub fn detect(_path: &Path, _text: &Rope) -> Option<Self> {
-        None
+    pub const ALL: [LanguageId; 5] = [
+        LanguageId::Rust,
+        LanguageId::Lua,
+        LanguageId::Python,
+        LanguageId::Toml,
+        LanguageId::Json,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LanguageId::Rust => "rust",
+            LanguageId::Lua => "lua",
+            LanguageId::Python => "python",
+            LanguageId::Toml => "toml",
+            LanguageId::Json => "json",
+        }
+    }
+
+    pub fn from_path(path: &Path) -> Option<Self> {
+        if path.file_name().is_some_and(|n| n == "Cargo.lock") {
+            return Some(LanguageId::Toml);
+        }
+        match path.extension()?.to_str()? {
+            "rs" => Some(LanguageId::Rust),
+            "lua" => Some(LanguageId::Lua),
+            "py" | "pyi" => Some(LanguageId::Python),
+            "toml" => Some(LanguageId::Toml),
+            "json" => Some(LanguageId::Json),
+            _ => None,
+        }
+    }
+
+    pub fn from_shebang(first_line: &str) -> Option<Self> {
+        let l = first_line.strip_prefix("#!")?;
+        if l.contains("python") {
+            Some(LanguageId::Python)
+        } else if l.contains("lua") {
+            Some(LanguageId::Lua)
+        } else {
+            None
+        }
+    }
+
+    pub fn detect(path: &Path, text: &Rope) -> Option<Self> {
+        Self::from_path(path).or_else(|| {
+            let first = if text.len_lines() > 0 {
+                text.line(0).to_string()
+            } else {
+                String::new()
+            };
+            Self::from_shebang(&first)
+        })
+    }
+
+    fn language(self) -> Language {
+        match self {
+            LanguageId::Rust => tree_sitter_rust::LANGUAGE.into(),
+            LanguageId::Lua => tree_sitter_lua::LANGUAGE.into(),
+            LanguageId::Python => tree_sitter_python::LANGUAGE.into(),
+            LanguageId::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
+            LanguageId::Json => tree_sitter_json::LANGUAGE.into(),
+        }
+    }
+
+    fn highlights_source(self) -> &'static str {
+        match self {
+            LanguageId::Rust => tree_sitter_rust::HIGHLIGHTS_QUERY,
+            LanguageId::Lua => tree_sitter_lua::HIGHLIGHTS_QUERY,
+            LanguageId::Python => tree_sitter_python::HIGHLIGHTS_QUERY,
+            LanguageId::Toml => tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
+            LanguageId::Json => tree_sitter_json::HIGHLIGHTS_QUERY,
+        }
+    }
+
+    /// The compiled highlight query, built once per language.
+    fn query(self) -> Option<&'static Query> {
+        static QUERIES: OnceLock<Vec<(LanguageId, Option<Query>)>> = OnceLock::new();
+        let all = QUERIES.get_or_init(|| {
+            LanguageId::ALL
+                .iter()
+                .map(|l| (*l, Query::new(&l.language(), l.highlights_source()).ok()))
+                .collect()
+        });
+        all.iter()
+            .find(|(l, _)| *l == self)
+            .and_then(|(_, q)| q.as_ref())
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct Syntax;
+pub struct Syntax {
+    pub lang: LanguageId,
+    tree: Tree,
+}
+
+fn parser(lang: LanguageId) -> Option<Parser> {
+    let mut p = Parser::new();
+    p.set_language(&lang.language()).ok()?;
+    Some(p)
+}
+
+fn parse(p: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
+    let len = rope.len_bytes();
+    p.parse_with_options(
+        &mut |byte, _| {
+            if byte >= len {
+                return &[][..];
+            }
+            let (chunk, start, _, _) = rope.chunk_at_byte(byte);
+            &chunk.as_bytes()[byte - start..]
+        },
+        old,
+        None,
+    )
+}
+
+fn point_at(rope: &Rope, byte: usize) -> Point {
+    let row = rope.byte_to_line(byte);
+    Point::new(row, byte - rope.line_to_byte(row))
+}
 
 impl Syntax {
-    pub fn new(_lang: LanguageId, _text: &Rope) -> Option<Self> {
-        None
+    pub fn new(lang: LanguageId, text: &Rope) -> Option<Self> {
+        let mut p = parser(lang)?;
+        let tree = parse(&mut p, text, None)?;
+        Some(Syntax { lang, tree })
     }
 
-    pub fn update(&mut self, _new: &Rope, _spans: &[EditSpan]) {}
+    /// Updates the tree after a change. `spans` come from
+    /// [`ChangeSet::edits`](crate::ChangeSet::edits) on the old text.
+    pub fn update(&mut self, new: &Rope, spans: &[EditSpan]) {
+        for s in spans {
+            let start_byte = new.char_to_byte(s.start);
+            let new_end_byte = new.char_to_byte((s.start + s.inserted_chars).min(new.len_chars()));
+            let start_position = point_at(new, start_byte);
+            let old_end_position = match s.deleted.rfind('\n') {
+                Some(i) => Point::new(
+                    start_position.row + s.deleted.matches('\n').count(),
+                    s.deleted.len() - i - 1,
+                ),
+                None => Point::new(start_position.row, start_position.column + s.deleted.len()),
+            };
+            self.tree.edit(&InputEdit {
+                start_byte,
+                old_end_byte: start_byte + s.deleted.len(),
+                new_end_byte,
+                start_position,
+                old_end_position,
+                new_end_position: point_at(new, new_end_byte),
+            });
+        }
+        if let Some(mut p) = parser(self.lang) {
+            if let Some(t) = parse(&mut p, new, Some(&self.tree)) {
+                self.tree = t;
+            }
+        }
+    }
+
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// Highlight spans intersecting `bytes`, in document order. Apply them in
+    /// order: a later (inner) span overrides an earlier one; for identical
+    /// ranges the earliest pattern wins.
+    pub fn highlights(
+        &self,
+        rope: &Rope,
+        bytes: ByteRange<usize>,
+    ) -> Vec<(ByteRange<usize>, &'static str)> {
+        let Some(query) = self.lang.query() else {
+            return Vec::new();
+        };
+        let names = query.capture_names();
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(bytes);
+        let text = |node: tree_sitter::Node| {
+            let r = node.byte_range();
+            let end = r.end.min(rope.len_bytes());
+            let start = r.start.min(end);
+            rope.byte_slice(start..end)
+                .chunks()
+                .map(|c| c.as_bytes())
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+        let mut out: Vec<(ByteRange<usize>, &'static str, usize)> = Vec::new();
+        let mut caps = cursor.captures(query, self.tree.root_node(), text);
+        while let Some((m, idx)) = caps.next() {
+            let cap = m.captures()[*idx];
+            let range = cap.node.byte_range();
+            let name = names[cap.index as usize];
+            if name.starts_with('_') {
+                continue;
+            }
+            match out.iter().find(|(r, _, _)| *r == range) {
+                Some((_, _, pattern)) if *pattern <= m.pattern_index => continue,
+                _ => {}
+            }
+            out.retain(|(r, _, _)| *r != range);
+            out.push((range, name, m.pattern_index));
+        }
+        out.sort_by_key(|(r, _, _)| (r.start, std::cmp::Reverse(r.end)));
+        out.into_iter().map(|(r, n, _)| (r, n)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transaction::ChangeSet;
+
+    #[test]
+    fn detects_language_by_extension_and_shebang() {
+        assert_eq!(
+            LanguageId::from_path(Path::new("a/b.rs")),
+            Some(LanguageId::Rust)
+        );
+        assert_eq!(
+            LanguageId::from_path(Path::new("Cargo.lock")),
+            Some(LanguageId::Toml)
+        );
+        assert_eq!(LanguageId::from_path(Path::new("x.txt")), None);
+        let t = Rope::from_str("#!/usr/bin/env python3\nprint(1)\n");
+        assert_eq!(
+            LanguageId::detect(Path::new("script"), &t),
+            Some(LanguageId::Python)
+        );
+    }
+
+    #[test]
+    fn rust_keyword_highlighted() {
+        let t = Rope::from_str("fn main() {}");
+        let s = Syntax::new(LanguageId::Rust, &t).unwrap();
+        let hl = s.highlights(&t, 0..t.len_bytes());
+        assert!(
+            hl.iter()
+                .any(|(r, n)| *r == (0..2) && n.starts_with("keyword")),
+            "{hl:?}"
+        );
+    }
+
+    #[test]
+    fn incremental_update_matches_fresh_parse() {
+        let mut t = Rope::from_str("fn main() {\n    let x = 1;\n}\n");
+        let mut s = Syntax::new(LanguageId::Rust, &t).unwrap();
+        let cs = ChangeSet::from_changes(
+            t.len_chars(),
+            [
+                (3, 7, Some("start".to_string())),
+                (16, 17, Some("y\n// é漢\n".to_string())),
+            ],
+        );
+        let spans = cs.edits(&t);
+        cs.apply(&mut t);
+        s.update(&t, &spans);
+        let fresh = Syntax::new(LanguageId::Rust, &t).unwrap();
+        assert_eq!(
+            s.tree().root_node().to_sexp(),
+            fresh.tree().root_node().to_sexp()
+        );
+    }
+
+    #[test]
+    fn all_queries_compile() {
+        for l in LanguageId::ALL {
+            assert!(l.query().is_some(), "{} highlights query", l.name());
+        }
+    }
 }
