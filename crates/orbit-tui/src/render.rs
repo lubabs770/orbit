@@ -1,0 +1,628 @@
+//! Draws the editor into a ratatui buffer.
+
+use std::time::Instant;
+
+use orbit_core::editor::LineNumbers;
+use orbit_core::layout::Placed;
+use orbit_core::theme::{self, Background, Theme};
+use orbit_core::{Editor, ViewId};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use crate::trail::{Trail, GLYPHS};
+
+/// A picker as shown on screen; the app owns the real one.
+pub struct PickerView {
+    pub title: String,
+    pub query: String,
+    /// Ranked items, best first.
+    pub items: Vec<String>,
+    pub selected: usize,
+    pub total: usize,
+}
+
+/// Statusline text plus an optional theme scope.
+pub type Segment = (String, Option<String>);
+
+pub struct Frame<'a> {
+    pub editor: &'a Editor,
+    /// Statusline (left, right): text plus an optional theme scope.
+    pub statusline: (Vec<Segment>, Vec<Segment>),
+    pub which_key: Option<Vec<(String, String)>>,
+    pub picker: Option<&'a PickerView>,
+    pub trail: Option<&'a Trail>,
+    pub now: Instant,
+}
+
+/// Where each view's text went, for mouse hit-testing and the trail.
+#[derive(Debug, Clone, Default)]
+pub struct DrawInfo {
+    /// (view, text area without the gutter, scroll)
+    pub views: Vec<(ViewId, Rect, (usize, usize))>,
+    /// Screen cell of the focused view's primary cursor.
+    pub cursor: Option<(u16, u16)>,
+}
+
+fn color(c: theme::Color) -> Color {
+    match c {
+        theme::Color::Reset => Color::Reset,
+        theme::Color::Indexed(i) => Color::Indexed(i),
+        theme::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
+/// Theme style → ratatui style. The modifier bits match ratatui's order.
+pub fn style(s: theme::Style) -> Style {
+    let mut st = Style::default().add_modifier(Modifier::from_bits_truncate(s.modifiers));
+    if let Some(c) = s.fg {
+        st = st.fg(color(c));
+    }
+    if let Some(c) = s.bg {
+        st = st.bg(color(c));
+    }
+    if let Some(c) = s.underline {
+        st = st.underline_color(color(c));
+    }
+    st
+}
+
+fn put(buf: &mut Buffer, x: u16, y: u16, sym: &str, st: Style) {
+    if let Some(c) = buf.cell_mut((x, y)) {
+        c.set_symbol(sym).set_style(st);
+    }
+}
+
+/// Writes text from `x`, clipped to `max_x`; returns the next column.
+fn text(buf: &mut Buffer, mut x: u16, y: u16, max_x: u16, s: &str, st: Style) -> u16 {
+    for g in s.graphemes(true) {
+        let w = g.width() as u16;
+        if x + w.max(1) > max_x {
+            break;
+        }
+        put(buf, x, y, g, st);
+        for i in 1..w {
+            put(buf, x + i, y, "", st);
+        }
+        x += w.max(1);
+    }
+    x
+}
+
+fn fill(buf: &mut Buffer, r: Rect, st: Style) {
+    for y in r.y..r.y + r.height {
+        for x in r.x..r.x + r.width {
+            put(buf, x, y, " ", st);
+        }
+    }
+}
+
+pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
+    let ed = f.editor;
+    let th = &ed.theme;
+    let base = match th.background {
+        Background::Terminal => Style::default().bg(Color::Reset),
+        Background::Color(c) => Style::default().bg(color(c)),
+    }
+    .patch(style(th.get("ui.text")));
+    fill(buf, area, base);
+    if area.height == 0 || area.width == 0 {
+        return DrawInfo::default();
+    }
+
+    // bottom: statusline or prompt
+    let status_y = area.y + area.height - 1;
+    draw_status(buf, Rect::new(area.x, status_y, area.width, 1), f, base);
+
+    // which-key panel above it
+    let mut edit_h = area.height - 1;
+    if let Some(items) = f.which_key.as_ref().filter(|i| !i.is_empty()) {
+        let colw = items
+            .iter()
+            .map(|(k, d)| k.width() + d.width() + 4)
+            .max()
+            .unwrap_or(10) as u16;
+        let cols = (area.width / colw.max(1)).max(1);
+        let rows = (items.len() as u16).div_ceil(cols);
+        let h = (rows + 1).min(edit_h.saturating_sub(1));
+        edit_h -= h;
+        let panel = Rect::new(area.x, area.y + edit_h, area.width, h);
+        let pst = base.patch(style(th.get("ui.popup")));
+        fill(buf, panel, pst);
+        let border = base.patch(style(th.get("ui.popup.border")));
+        for x in panel.x..panel.x + panel.width {
+            put(buf, x, panel.y, "─", border);
+        }
+        let key = pst.patch(style(th.get("ui.help.key")));
+        for (i, (k, d)) in items.iter().enumerate() {
+            let (c, r) = (i as u16 % cols, i as u16 / cols);
+            if r + 1 >= h {
+                break;
+            }
+            let x = panel.x + 1 + c * colw;
+            let y = panel.y + 1 + r;
+            let nx = text(buf, x, y, panel.x + panel.width, k, key);
+            text(
+                buf,
+                nx + 2,
+                y,
+                (x + colw).min(panel.x + panel.width),
+                d,
+                pst,
+            );
+        }
+    }
+
+    let edit = Rect::new(area.x, area.y, area.width, edit_h);
+    let core_rect = orbit_core::Rect {
+        x: edit.x,
+        y: edit.y,
+        w: edit.width,
+        h: edit.height,
+    };
+    let mut info = DrawInfo::default();
+    let placed: Vec<Placed> = ed.layout.compute(core_rect);
+    let sep = base.patch(style(th.get("ui.window")));
+    for p in &placed {
+        let r = Rect::new(p.rect.x, p.rect.y, p.rect.w, p.rect.h);
+        let inner = if p.floating {
+            let st = base.patch(style(th.get("ui.popup")));
+            fill(buf, r, st);
+            draw_border(buf, r, base.patch(style(th.get("ui.popup.border"))));
+            Rect::new(
+                r.x + 1,
+                r.y + 1,
+                r.width.saturating_sub(2),
+                r.height.saturating_sub(2),
+            )
+        } else {
+            // separator column to the right of a vertical split
+            let right = r.x + r.width;
+            if right < edit.x + edit.width {
+                for y in r.y..r.y + r.height {
+                    put(buf, right, y, "│", sep);
+                }
+            }
+            r
+        };
+        draw_view(buf, inner, ed, p.view, base, &mut info);
+    }
+
+    if let Some(pk) = f.picker {
+        draw_picker(buf, edit, pk, th, base);
+    }
+
+    if let (Some(trail), true) = (f.trail, ed.options.cursor_trail) {
+        let st = base.patch(style(th.get("ui.trail")));
+        for ((x, y), level) in trail.cells(f.now) {
+            if x < edit.x + edit.width && y < edit.y + edit.height {
+                put(buf, x, y, GLYPHS[level as usize], st);
+            }
+        }
+    }
+    info
+}
+
+fn draw_border(buf: &mut Buffer, r: Rect, st: Style) {
+    if r.width < 2 || r.height < 2 {
+        return;
+    }
+    let (x1, y1) = (r.x + r.width - 1, r.y + r.height - 1);
+    for x in r.x + 1..x1 {
+        put(buf, x, r.y, "─", st);
+        put(buf, x, y1, "─", st);
+    }
+    for y in r.y + 1..y1 {
+        put(buf, r.x, y, "│", st);
+        put(buf, x1, y, "│", st);
+    }
+    put(buf, r.x, r.y, "╭", st);
+    put(buf, x1, r.y, "╮", st);
+    put(buf, r.x, y1, "╰", st);
+    put(buf, x1, y1, "╯", st);
+}
+
+fn draw_status(buf: &mut Buffer, r: Rect, f: &Frame, base: Style) {
+    let th = &f.editor.theme;
+    let st = base.patch(style(th.get("ui.statusline")));
+    fill(buf, r, st);
+    let max = r.x + r.width;
+    if let Some(p) = &f.editor.prompt {
+        let x = text(buf, r.x, r.y, max, &p.label, st);
+        let x = text(buf, x, r.y, max, &p.input, st);
+        put(
+            buf,
+            x.min(max.saturating_sub(1)),
+            r.y,
+            " ",
+            st.add_modifier(Modifier::REVERSED),
+        );
+        return;
+    }
+    let mut x = r.x;
+    for (t, scope) in &f.statusline.0 {
+        let s = scope
+            .as_deref()
+            .map_or(st, |sc| st.patch(style(th.get(sc))));
+        x = text(buf, x, r.y, max, t, s);
+    }
+    // a message, if any, after the left segments
+    if let Some(m) = f.editor.messages.last() {
+        let scope = if m.level == orbit_core::editor::Level::Error {
+            "error"
+        } else {
+            "info"
+        };
+        let first = m.text.lines().next().unwrap_or("");
+        x = text(buf, x + 2, r.y, max, first, st.patch(style(th.get(scope))));
+    }
+    let right_w: u16 = f.statusline.1.iter().map(|(t, _)| t.width() as u16).sum();
+    let mut rx = max.saturating_sub(right_w).max(x + 1);
+    for (t, scope) in &f.statusline.1 {
+        let s = scope
+            .as_deref()
+            .map_or(st, |sc| st.patch(style(th.get(sc))));
+        rx = text(buf, rx, r.y, max, t, s);
+    }
+}
+
+fn draw_picker(buf: &mut Buffer, edit: Rect, pk: &PickerView, th: &Theme, base: Style) {
+    let w = (edit.width * 6 / 10).max(20).min(edit.width);
+    let h = (edit.height * 6 / 10).max(6).min(edit.height);
+    let r = Rect::new(
+        edit.x + (edit.width - w) / 2,
+        edit.y + (edit.height - h) / 2,
+        w,
+        h,
+    );
+    let st = base.patch(style(th.get("ui.popup")));
+    fill(buf, r, st);
+    draw_border(buf, r, base.patch(style(th.get("ui.popup.border"))));
+    let max = r.x + r.width - 1;
+    let title = format!(" {} ", pk.title);
+    text(
+        buf,
+        r.x + 2,
+        r.y,
+        max,
+        &title,
+        st.add_modifier(Modifier::BOLD),
+    );
+    let x = text(buf, r.x + 1, r.y + 1, max, "> ", st);
+    let x = text(buf, x, r.y + 1, max, &pk.query, st);
+    put(
+        buf,
+        x.min(max - 1),
+        r.y + 1,
+        " ",
+        st.add_modifier(Modifier::REVERSED),
+    );
+    let count = format!("{}/{}", pk.items.len(), pk.total);
+    text(
+        buf,
+        max.saturating_sub(count.width() as u16 + 1),
+        r.y + 1,
+        max,
+        &count,
+        st.patch(style(th.get("ui.linenr"))),
+    );
+    let rows = r.height.saturating_sub(3) as usize;
+    let first = pk.selected.saturating_sub(rows.saturating_sub(1));
+    let sel = st
+        .patch(style(th.get("ui.selection")))
+        .add_modifier(Modifier::BOLD);
+    for (i, item) in pk.items.iter().enumerate().skip(first).take(rows) {
+        let y = r.y + 2 + (i - first) as u16;
+        let s = if i == pk.selected { sel } else { st };
+        if i == pk.selected {
+            fill(buf, Rect::new(r.x + 1, y, r.width - 2, 1), s);
+        }
+        text(buf, r.x + 2, y, max, item, s);
+    }
+}
+
+fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, info: &mut DrawInfo) {
+    let Some(v) = ed.views.get(&id) else { return };
+    let b = &ed.buffers[&v.buffer];
+    let th = &ed.theme;
+    let t = b.text.slice(..);
+    let total_lines = orbit_core::movement::line_count(t).max(1);
+    let opts = &ed.options;
+    let gutter_w: u16 = match opts.line_numbers {
+        LineNumbers::Off => 1,
+        _ => total_lines.to_string().len() as u16 + 2,
+    };
+    if r.width <= gutter_w || r.height == 0 {
+        return;
+    }
+    let tx = r.x + gutter_w;
+    let tw = r.width - gutter_w;
+    info.views
+        .push((id, Rect::new(tx, r.y, tw, r.height), v.scroll));
+
+    let focused = id == ed.focus;
+    let cursor_line = t.char_to_line(v.selection.primary().cursor(t).min(t.len_chars()));
+    let ranges: Vec<(usize, usize, usize, bool)> = v
+        .selection
+        .iter()
+        .enumerate()
+        .map(|(i, rg)| {
+            (
+                rg.from(),
+                rg.to(),
+                rg.cursor(t),
+                i == v.selection.primary_index(),
+            )
+        })
+        .collect();
+    let sel_st = style(th.get("ui.selection"));
+    let cur_st = style(
+        th.try_get("ui.cursor")
+            .unwrap_or(theme::Style::default().with(theme::modifier::REVERSED)),
+    );
+    let prim_st = style(
+        th.try_get("ui.cursor.primary")
+            .unwrap_or(th.get("ui.cursor").with(theme::modifier::REVERSED)),
+    );
+    let lnr = base.patch(style(th.get("ui.linenr")));
+    let lnr_sel = base.patch(style(th.get("ui.linenr.selected")));
+
+    // highlights for the visible lines
+    let first_line = v.scroll.0.min(total_lines.saturating_sub(1));
+    let last_line = (first_line + r.height as usize).min(t.len_lines());
+    let byte_range = t.line_to_byte(first_line)..t.line_to_byte(last_line);
+    // ponytail: linear scan of spans per char; an interval index if large files feel slow
+    let spans = b
+        .syntax
+        .as_ref()
+        .map(|s| s.highlights(&b.text, byte_range))
+        .unwrap_or_default();
+
+    let tab = opts.tab_width.max(1) as usize;
+    let mut row = 0u16;
+    let mut line = first_line;
+    while row < r.height && line < total_lines.max(1) {
+        let y = r.y + row;
+        // gutter
+        if opts.line_numbers != LineNumbers::Off {
+            let n = match opts.line_numbers {
+                LineNumbers::Relative if line != cursor_line => line.abs_diff(cursor_line),
+                _ => line + 1,
+            };
+            let s = format!("{n:>w$} ", w = gutter_w as usize - 2);
+            let st = if line == cursor_line && focused {
+                lnr_sel
+            } else {
+                lnr
+            };
+            text(buf, r.x + 1, y, tx, &s, st);
+        }
+        if line >= t.len_lines() {
+            break;
+        }
+        let line_start = t.line_to_char(line);
+        let line_end_char = orbit_core::movement::line_end(t, line);
+        let mut x: usize = 0; // display column within the line
+        let mut c = line_start;
+        let mut byte = t.char_to_byte(c);
+        let line_str: String = t.slice(line_start..line_end_char).to_string();
+        let draw_at = |x: usize, row_here: u16| -> Option<(u16, u16)> {
+            let col = if opts.soft_wrap {
+                x % tw as usize
+            } else {
+                x.checked_sub(v.scroll.1)?
+            };
+            if col >= tw as usize {
+                return None;
+            }
+            Some((tx + col as u16, r.y + row_here))
+        };
+        let style_at = |c: usize, byte: usize| -> Style {
+            let mut st = base;
+            if let Some((_, name)) = spans
+                .iter()
+                .rev()
+                .find(|(rg, _)| rg.start <= byte && byte < rg.end)
+            {
+                st = st.patch(style(th.get(name)));
+            }
+            for (from, to, cur, prim) in &ranges {
+                if *cur == c && focused {
+                    return st.patch(if *prim { prim_st } else { cur_st });
+                }
+                if *cur == c {
+                    return st.patch(cur_st);
+                }
+                if c >= *from && c < *to {
+                    st = st.patch(sel_st);
+                }
+            }
+            st
+        };
+        for g in line_str.graphemes(true) {
+            let n_chars = g.chars().count();
+            let w = if g == "\t" {
+                tab - x % tab
+            } else {
+                g.width().max(1)
+            };
+            if opts.soft_wrap && x > 0 && x / tw as usize != (x + w - 1) / tw as usize {
+                // wrap before a grapheme that would straddle the edge
+                x = x.div_ceil(tw as usize) * tw as usize;
+            }
+            let row_here = row
+                + if opts.soft_wrap {
+                    (x / tw as usize) as u16
+                } else {
+                    0
+                };
+            if row_here >= r.height {
+                break;
+            }
+            let st = style_at(c, byte);
+            if let Some((sx, sy)) = draw_at(x, row_here) {
+                if g == "\t" {
+                    for i in 0..w {
+                        if let Some((px, py)) = draw_at(x + i, row_here) {
+                            put(buf, px, py, " ", st);
+                        }
+                    }
+                } else if sx as usize + w <= (tx + tw) as usize {
+                    put(buf, sx, sy, g, st);
+                    for i in 1..w as u16 {
+                        put(buf, sx + i, sy, "", st);
+                    }
+                }
+                if focused && ranges.iter().any(|(_, _, cur, p)| *cur == c && *p) {
+                    info.cursor = Some((sx, sy));
+                }
+            }
+            x += w;
+            c += n_chars;
+            byte += g.len();
+        }
+        // a cursor on the line ending (or at EOF) shows as a cell after the text
+        let eol = line_end_char;
+        let eol_st = style_at(eol, t.char_to_byte(eol.min(t.len_chars())));
+        if ranges
+            .iter()
+            .any(|(from, to, cur, _)| *cur == eol || (eol >= *from && eol < *to))
+        {
+            let row_e = row
+                + if opts.soft_wrap {
+                    (x / tw as usize) as u16
+                } else {
+                    0
+                };
+            if row_e < r.height {
+                if let Some((sx, sy)) = draw_at(x, row_e) {
+                    put(buf, sx, sy, " ", eol_st);
+                    if focused && ranges.iter().any(|(_, _, cur, p)| *cur == eol && *p) {
+                        info.cursor = Some((sx, sy));
+                    }
+                }
+            }
+        }
+        let used = if opts.soft_wrap {
+            (x.max(1) - 1) / tw as usize + 1
+        } else {
+            1
+        };
+        row += used as u16;
+        line += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_core::testing::editor;
+
+    fn render(ed: &Editor, w: u16, h: u16, which_key: Option<Vec<(String, String)>>) -> Buffer {
+        let area = Rect::new(0, 0, w, h);
+        let mut buf = Buffer::empty(area);
+        let f = Frame {
+            editor: ed,
+            statusline: (
+                vec![(" NOR ".into(), Some("ui.statusline.mode".into()))],
+                vec![("1:1 ".into(), None)],
+            ),
+            which_key,
+            picker: None,
+            trail: None,
+            now: Instant::now(),
+        };
+        draw(&mut buf, area, &f);
+        buf
+    }
+
+    fn rows(buf: &Buffer) -> Vec<String> {
+        let w = buf.area.width as usize;
+        buf.content
+            .chunks(w)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect()
+    }
+
+    #[test]
+    fn renders_text_gutter_statusline() {
+        let ed = editor("#[h|]#ello\nworld");
+        let r = rows(&render(&ed, 20, 4, None));
+        assert_eq!(r[0].trim_end(), " 1 hello");
+        assert_eq!(r[1].trim_end(), " 2 world");
+        assert!(r[3].starts_with(" NOR "), "{:?}", r[3]);
+        assert!(r[3].ends_with("1:1 "), "{:?}", r[3]);
+    }
+
+    #[test]
+    fn renders_two_splits() {
+        let mut ed = editor("#[a|]#bc");
+        ed.run_native("window.split_v", &vec![]).unwrap();
+        let r = rows(&render(&ed, 21, 3, None));
+        assert_eq!(r[0].matches("abc").count(), 2, "{:?}", r[0]);
+        assert!(r[0].contains('│'), "{:?}", r[0]);
+    }
+
+    #[test]
+    fn renders_float_over_split() {
+        let mut ed = editor("#[a|]#bc\nline2\nline3\nline4\nline5");
+        ed.run_native("float.open_scratch", &vec![]).unwrap();
+        let r = rows(&render(&ed, 40, 12, None));
+        let joined = r.join("\n");
+        assert!(joined.contains('╭') && joined.contains('╯'), "{joined}");
+        assert!(r[0].contains("abc"));
+    }
+
+    #[test]
+    fn which_key_panel_full_width_above_statusline() {
+        let ed = editor("#[a|]#");
+        let items = vec![
+            ("f".to_string(), "files".to_string()),
+            ("b".to_string(), "buffers".to_string()),
+        ];
+        let r = rows(&render(&ed, 30, 8, Some(items)));
+        // panel: separator line + one row of items, right above the statusline
+        assert_eq!(r[5], "─".repeat(30));
+        assert!(
+            r[6].contains("f  files") && r[6].contains("b  buffers"),
+            "{:?}",
+            r[6]
+        );
+        assert!(r[7].starts_with(" NOR "));
+    }
+
+    #[test]
+    fn terminal_background_never_painted() {
+        let ed = editor("#[a|]#bc\n// hi");
+        assert_eq!(ed.theme.background, Background::Terminal);
+        let buf = render(&ed, 20, 4, None);
+        let painted: Vec<_> = buf
+            .content
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.bg != Color::Reset)
+            .map(|(i, _)| (i % 20, i / 20))
+            .collect();
+        // only the cursor cell may carry a background (and only via the theme)
+        assert!(painted.len() <= 1, "{painted:?}");
+    }
+
+    #[test]
+    fn wide_chars_do_not_shift_columns() {
+        let ed = editor("#[👍|]#x");
+        let r = rows(&render(&ed, 12, 3, None));
+        let buf = render(&ed, 12, 3, None);
+        // gutter is 3 columns (" 1 "), 👍 takes 2, so x is at column 5
+        assert_eq!(buf.cell((5, 0)).unwrap().symbol(), "x", "{:?}", r[0]);
+    }
+
+    #[test]
+    fn colored_theme_paints_background() {
+        let mut ed = editor("#[a|]#");
+        ed.theme = Theme::from_toml("t", "\"ui.background\" = { bg = \"#101010\" }").unwrap();
+        let buf = render(&ed, 10, 3, None);
+        assert_eq!(buf.cell((9, 0)).unwrap().bg, Color::Rgb(16, 16, 16));
+    }
+}

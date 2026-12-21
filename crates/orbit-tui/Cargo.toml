@@ -6,3 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+orbit-core.workspace = true
+ratatui.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true

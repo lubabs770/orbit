@@ -15,9 +15,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Task 7: Lua runtime (LuaJIT): commands, keymaps, hooks, defer, buffer/view handles, options, modes; API reviewed by opus, docs/lua-api.md updated (byte offsets, ctx tables, dotted event names)
 - Task 8: built-in Lua in runtime/lua (Helix keymap matching the Rust defaults, statusline with mode/file/branch/line:col, which-key defaults)
 - Task 9: JSON-RPC state socket (state.get, command.list/run, buffer.read/edit, selection.set, events.subscribe) + `orbit ctl`; offsets in bytes like Lua
+- Task 10: TUI renderer (gutter, syntax colours, selections/cursors, splits, bordered floats, which-key panel, picker, statusline/prompt, soft wrap, wide chars), terminal palette query (OSC 4/10/11 + DA1), cursor trail, key/mouse translation
 
 ## Doing
-- Task 10: TUI rendering
+- Task 11: main loop, pickers, mouse, terminal setup
 
 ## Next
 - Task 8 built-in Lua (keymap/statusline), 9 socket + orbit ctl, 10 TUI, 11 main loop + pickers, 12 CLI/recovery, 13 release + docs
