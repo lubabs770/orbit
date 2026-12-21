@@ -43,6 +43,16 @@ mod tests {
         d
     }
 
+    #[test]
+    fn atomic_write_replaces_without_leftovers() {
+        let d = tmpdir("plain");
+        let p = d.join("f.txt");
+        std::fs::write(&p, "old").unwrap();
+        atomic_write(&p, &Rope::from_str("new ✓ text")).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new ✓ text");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+    }
+
     #[cfg(unix)]
     #[test]
     fn atomic_write_replaces_and_keeps_permissions() {
