@@ -15,7 +15,7 @@ cargo build --release
 ./target/release/orbit README.md
 ```
 
-Rust 1.85+ and a C compiler (LuaJIT and the tree-sitter grammars are built in).
+Rust 1.90+ and a C compiler (LuaJIT and the tree-sitter grammars are built in).
 Orbit finds its `runtime/` folder next to the binary, in `../share/orbit/runtime`,
 or through `ORBIT_RUNTIME`.
 
