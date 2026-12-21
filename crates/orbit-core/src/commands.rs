@@ -192,6 +192,16 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
         }
         Ok(())
     }),
+    (
+        "history.earlier",
+        "go back in the undo tree (count or time: 10m)",
+        |e, a| e.time_travel(a.first().map(String::as_str), true),
+    ),
+    (
+        "history.later",
+        "go forward in the undo tree (count or time: 10m)",
+        |e, a| e.time_travel(a.first().map(String::as_str), false),
+    ),
     ("mode.insert", "insert before selection", |e, _| {
         let s = e.selection().transform(|r| Range::new(r.to(), r.from()));
         e.set_selection(s);

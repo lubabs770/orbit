@@ -39,7 +39,7 @@ Helix's keymap: select first, then act. Every key runs a named command, and
 | `/ n N` | search |
 | `d c y p P r ~` | delete, change, yank, paste, replace char, toggle case |
 | `i a I A o O` | insert modes |
-| `u U` | undo, redo |
+| `u U` | undo, redo (`:earlier 10m`, `:later 3` walk the undo tree) |
 | `<space>y p P` | system clipboard: copy, paste after, paste before |
 | `v` | select mode (extend) |
 | `<space>f b t` | pick a file, buffer, theme |

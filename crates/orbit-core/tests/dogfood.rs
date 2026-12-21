@@ -127,6 +127,20 @@ fn run_file(path: &str, seed: u64, steps: usize) -> bool {
         edited,
         "{path}: redo-all differs (seed {seed})"
     );
+    // the undo tree: back to the root and forward to the newest revision
+    feed(&mut ed, ":earlier 100000<ret>");
+    assert_eq!(
+        ed.text().to_string(),
+        src,
+        "{path}: :earlier to root differs (seed {seed})"
+    );
+    feed(&mut ed, ":later 100000<ret>");
+    feed(&mut ed, ":earlier 100000<ret>");
+    assert_eq!(
+        ed.text().to_string(),
+        src,
+        "{path}: root after a round trip (seed {seed})"
+    );
     // syntax tree stays in step with the text
     if let Some(s) = &ed.buffer().syntax {
         assert_eq!(

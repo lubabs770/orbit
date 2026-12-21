@@ -28,6 +28,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Themes: 36 shipped (32 more ported from Helix: tokyonight, nord, dracula, catppuccin x4, rose_pine x3, kanagawa, everforest, ayu x3, github, monokai, solarized, modus, …) + `inherits` support
 - Markdown: block-level highlighting (headings, lists, fences, quotes, tables) with Helix capture names. Inline markup (emphasis, bold, code spans, links) via the inline grammar, parsed per visible paragraph at highlight time.
 - M2 proposal written for Sam: docs/superpowers/specs/M2-proposal.md (8 decisions, options + recommendation each). M2 is NOT started; it waits on Sam's choices.
+- Undo tree (Helix-style): undo-then-edit keeps the old branch; `:earlier`/`:later` with a count or a time (`10m`, `2h`); redo follows the branch last walked; dogfood test round-trips root ↔ newest
 
 ## Doing
 - Batch 2: undo tree, user guide + example plugins, security review (opus, running)
@@ -35,7 +36,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 ## Next (follow-ups, none blocking)
 - SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
 - File picker: stream the walk from a thread instead of a 400 ms cap
-- Remaining ~150 Helix themes; dynamic grammars; undo tree; buffer tab line rendering
+- Remaining ~150 Helix themes; dynamic grammars; buffer tab line rendering
 - Packaging (Homebrew/AUR/winget) after Sam tags a release
 
 ## Decisions taken for Sam (open items, sensible defaults)

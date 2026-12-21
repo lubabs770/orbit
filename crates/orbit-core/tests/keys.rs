@@ -334,3 +334,32 @@ fn horizontal_scroll_uses_display_columns() {
     // 40 tabs at width 4 put x at display column 160
     assert!(scroll > 80 && scroll <= 160, "scroll {scroll}");
 }
+
+#[test]
+fn earlier_later_recover_undone_branch() {
+    let mut ed = editor("#[a|]#bc");
+    feed(&mut ed, "i1<esc>");
+    feed(&mut ed, "u");
+    feed(&mut ed, "i2<esc>");
+    assert_eq!(ed.text().to_string(), "2abc");
+    feed(&mut ed, ":earlier<ret>");
+    assert_eq!(
+        ed.text().to_string(),
+        "1abc",
+        "the branch undo abandoned is still there"
+    );
+    feed(&mut ed, ":earlier 9<ret>");
+    assert_eq!(ed.text().to_string(), "abc");
+    feed(&mut ed, ":later 2<ret>");
+    assert_eq!(ed.text().to_string(), "2abc");
+    feed(&mut ed, ":earlier 1h<ret>");
+    assert_eq!(ed.text().to_string(), "abc");
+    feed(&mut ed, ":later 1x<ret>");
+    assert!(
+        ed.messages
+            .last()
+            .is_some_and(|m| m.text.contains("unknown time unit")),
+        "{:?}",
+        ed.messages.last()
+    );
+}

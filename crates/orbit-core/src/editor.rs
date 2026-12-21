@@ -537,6 +537,52 @@ impl Editor {
         true
     }
 
+    /// `:earlier` / `:later`: `arg` is a step count (default 1) or a time
+    /// like `30s`, `10m`, `2h`.
+    pub fn time_travel(&mut self, arg: Option<&str>, back: bool) -> Result<(), String> {
+        use std::time::Duration;
+        let arg = arg.unwrap_or("1").trim();
+        let h = &mut self.buffer_mut().history;
+        let txns = if let Ok(n) = arg.parse::<usize>() {
+            if back {
+                h.earlier(n)
+            } else {
+                h.later(n)
+            }
+        } else {
+            let (num, unit) =
+                arg.split_at(arg.find(|c: char| !c.is_ascii_digit()).unwrap_or(arg.len()));
+            let n: u64 = num
+                .parse()
+                .map_err(|_| format!("expected a count or a time like 10m, got {arg}"))?;
+            let secs = match unit {
+                "s" => n,
+                "m" => n * 60,
+                "h" => n * 3600,
+                "d" => n * 86400,
+                _ => return Err(format!("unknown time unit in {arg} (use s, m, h, d)")),
+            };
+            let d = Duration::from_secs(secs);
+            if back {
+                h.earlier_by(d)
+            } else {
+                h.later_by(d)
+            }
+        };
+        if txns.is_empty() {
+            self.info(if back {
+                "already at oldest change"
+            } else {
+                "already at newest change"
+            });
+        }
+        let v = self.focus;
+        for t in txns {
+            self.apply_inner(v, t, false);
+        }
+        Ok(())
+    }
+
     /// Opens an undo group across all buffers (nests).
     pub fn begin_group(&mut self) {
         self.group_depth += 1;
@@ -815,6 +861,8 @@ impl Editor {
             "bc" | "bclose" | "buffer-close" => "buffer.close",
             "bn" | "bnext" => "buffer.next",
             "bp" | "bprev" => "buffer.prev",
+            "earlier" | "ea" => "history.earlier",
+            "later" | "lat" => "history.later",
             "recover" => "recover",
             "recover-clear" => "recover.clear",
             other if self.commands.get(other).is_some() => other,

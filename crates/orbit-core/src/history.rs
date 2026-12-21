@@ -1,14 +1,25 @@
-//! Linear undo/redo over whole transactions (one command = one step).
+//! Undo tree over whole transactions (one command = one step).
+//!
+//! Revisions are stored in creation order; each knows its parent. Undo
+//! walks to the parent, redo to the most recently visited child, and
+//! `:earlier` / `:later` move through creation order (or time), so a
+//! branch abandoned by undo-then-edit is never lost.
+
+use std::time::{Duration, Instant};
 
 use crate::selection::Selection;
 use crate::transaction::{ChangeSet, Transaction};
 
 #[derive(Debug, Clone)]
 struct Revision {
-    /// Re-applies the change; carries the selection after it.
+    parent: usize,
+    /// Child redo goes to: the newest, or the last one walked through.
+    last_child: Option<usize>,
+    /// From the parent to this revision; carries the selection after it.
     forward: Transaction,
-    /// Undoes the change; carries the selection before it.
+    /// From this revision back to the parent; carries the selection before.
     inverse: Transaction,
+    at: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -21,41 +32,54 @@ struct Pending {
 
 #[derive(Debug, Clone)]
 pub struct History {
+    /// Index 0 is the root (the text as opened); its transactions are empty.
     revisions: Vec<Revision>,
-    /// Number of revisions currently applied.
     current: usize,
     /// Open undo-group nesting depth and the changes collected so far.
     depth: usize,
     pending: Option<Pending>,
-    /// `current` when the buffer was last saved; `None` once that revision
-    /// is gone (undone, then overwritten by a new edit).
-    saved: Option<usize>,
+    /// Revision at the last save.
+    saved: usize,
     /// Saved mid-group: the save covers the pending changes.
     save_after_flush: bool,
 }
 
 impl Default for History {
     fn default() -> Self {
+        let empty = Transaction {
+            changes: ChangeSet::default(),
+            selection: None,
+        };
         History {
-            revisions: Vec::new(),
+            revisions: vec![Revision {
+                parent: 0,
+                last_child: None,
+                forward: empty.clone(),
+                inverse: empty,
+                at: Instant::now(),
+            }],
             current: 0,
             depth: 0,
             pending: None,
-            saved: Some(0),
+            saved: 0,
             save_after_flush: false,
         }
     }
 }
 
 impl History {
-    /// Records an applied change. Drops anything that was undone.
+    /// Records an applied change as a new child of the current revision.
     pub fn commit(&mut self, forward: Transaction, inverse: Transaction) {
-        if self.saved.is_some_and(|s| s > self.current) {
-            self.saved = None;
-        }
-        self.revisions.truncate(self.current);
-        self.revisions.push(Revision { forward, inverse });
-        self.current = self.revisions.len();
+        let id = self.revisions.len();
+        self.revisions.push(Revision {
+            parent: self.current,
+            last_child: None,
+            forward,
+            inverse,
+            at: Instant::now(),
+        });
+        self.revisions[self.current].last_child = Some(id);
+        self.current = id;
     }
 
     /// Records a change; inside an open group it is folded into one step.
@@ -130,7 +154,7 @@ impl History {
             );
         }
         if std::mem::take(&mut self.save_after_flush) {
-            self.saved = Some(self.current);
+            self.saved = self.current;
         }
     }
 
@@ -140,7 +164,7 @@ impl History {
         if self.pending.is_some() {
             self.save_after_flush = true;
         } else {
-            self.saved = Some(self.current);
+            self.saved = self.current;
         }
     }
 
@@ -149,8 +173,7 @@ impl History {
         if self.save_after_flush {
             return false;
         }
-        self.pending.as_ref().is_some_and(|p| !p.forward.is_empty())
-            || self.saved != Some(self.current)
+        self.pending.as_ref().is_some_and(|p| !p.forward.is_empty()) || self.saved != self.current
     }
 
     /// The transaction to apply to undo the latest change.
@@ -159,16 +182,18 @@ impl History {
         if self.current == 0 {
             return None;
         }
-        self.current -= 1;
-        Some(self.revisions[self.current].inverse.clone())
+        let rev = &self.revisions[self.current];
+        let txn = rev.inverse.clone();
+        self.current = rev.parent;
+        Some(txn)
     }
 
     /// The transaction to apply to redo the next undone change.
     pub fn redo(&mut self) -> Option<Transaction> {
         self.flush();
-        let rev = self.revisions.get(self.current)?;
-        self.current += 1;
-        Some(rev.forward.clone())
+        let child = self.revisions[self.current].last_child?;
+        self.current = child;
+        Some(self.revisions[child].forward.clone())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -176,7 +201,72 @@ impl History {
     }
 
     pub fn can_redo(&self) -> bool {
-        self.current < self.revisions.len()
+        self.revisions[self.current].last_child.is_some()
+    }
+
+    /// Moves to revision `to`: undo up to the common ancestor, redo down.
+    /// Returns the transactions to apply, in order.
+    pub fn jump_to(&mut self, to: usize) -> Vec<Transaction> {
+        self.flush();
+        let to = to.min(self.revisions.len() - 1);
+        let ancestors = |mut r: usize| {
+            let mut v = vec![r];
+            while r != 0 {
+                r = self.revisions[r].parent;
+                v.push(r);
+            }
+            v
+        };
+        let up = ancestors(self.current);
+        let mut down = ancestors(to);
+        let lca = *up.iter().find(|r| down.contains(r)).unwrap_or(&0);
+        let mut out = Vec::new();
+        for &r in up.iter().take_while(|&&r| r != lca) {
+            out.push(self.revisions[r].inverse.clone());
+        }
+        down.truncate(down.iter().position(|&r| r == lca).unwrap_or(down.len()));
+        for &r in down.iter().rev() {
+            let parent = self.revisions[r].parent;
+            self.revisions[parent].last_child = Some(r);
+            out.push(self.revisions[r].forward.clone());
+        }
+        self.current = to;
+        out
+    }
+
+    /// `n` revisions back in creation order (`:earlier n`).
+    pub fn earlier(&mut self, n: usize) -> Vec<Transaction> {
+        self.flush();
+        self.jump_to(self.current.saturating_sub(n))
+    }
+
+    /// `n` revisions forward in creation order (`:later n`).
+    pub fn later(&mut self, n: usize) -> Vec<Transaction> {
+        self.flush();
+        self.jump_to(self.current.saturating_add(n))
+    }
+
+    /// The newest revision made at least `d` before the current one.
+    pub fn earlier_by(&mut self, d: Duration) -> Vec<Transaction> {
+        self.flush();
+        let Some(t) = self.revisions[self.current].at.checked_sub(d) else {
+            return self.jump_to(0);
+        };
+        let to = self.revisions.iter().rposition(|r| r.at <= t).unwrap_or(0);
+        self.jump_to(to)
+    }
+
+    /// The newest revision made within `d` after the current one.
+    pub fn later_by(&mut self, d: Duration) -> Vec<Transaction> {
+        self.flush();
+        let t = self.revisions[self.current].at + d;
+        let to = self
+            .revisions
+            .iter()
+            .rposition(|r| r.at <= t)
+            .unwrap_or(0)
+            .max(self.current);
+        self.jump_to(to)
     }
 }
 
@@ -207,11 +297,14 @@ mod saved_tests {
         assert!(!h.is_modified(), "back at the saved revision");
         h.undo();
         assert!(h.is_modified());
-        // a new edit after undoing past the save loses the saved revision
+        // a new edit after undoing past the save branches; the saved
+        // revision is still reachable through the tree
         change(&mut h, &mut t, 0);
         h.undo();
         h.redo();
         assert!(h.is_modified());
+        h.jump_to(1);
+        assert!(!h.is_modified(), "jumped back to the saved branch");
     }
 
     #[test]
@@ -267,7 +360,10 @@ mod tests {
         h.undo().unwrap().changes.apply(&mut doc);
         step(&mut doc, &mut h, 0, 1, "X");
         assert_eq!(doc.to_string(), "Xabc");
-        assert!(!h.can_redo(), "new commit after undo truncates redo");
+        assert!(
+            !h.can_redo(),
+            "redo follows the new branch, which has no child"
+        );
         h.undo().unwrap().changes.apply(&mut doc);
         h.undo().unwrap().changes.apply(&mut doc);
         assert_eq!(doc.to_string(), "abc");
@@ -295,5 +391,41 @@ mod tests {
         assert!(h.undo().is_none());
         h.redo().unwrap().changes.apply(&mut doc);
         assert_eq!(doc.to_string(), "xyzabc");
+    }
+
+    #[test]
+    fn earlier_later_cross_branches() {
+        let mut doc = Rope::from_str("abc");
+        let mut h = History::default();
+        step(&mut doc, &mut h, 0, 0, "1"); // rev 1: 1abc
+        step(&mut doc, &mut h, 4, 4, "2"); // rev 2: 1abc2
+        h.undo().unwrap().changes.apply(&mut doc);
+        step(&mut doc, &mut h, 0, 1, "X"); // rev 3 (branch): Xabc
+        assert_eq!(doc.to_string(), "Xabc");
+        let apply = |doc: &mut Rope, txns: Vec<Transaction>| {
+            txns.into_iter().for_each(|t| t.changes.apply(doc))
+        };
+        apply(&mut doc, h.earlier(1));
+        assert_eq!(
+            doc.to_string(),
+            "1abc2",
+            "earlier reaches the abandoned branch"
+        );
+        apply(&mut doc, h.earlier(5));
+        assert_eq!(doc.to_string(), "abc");
+        apply(&mut doc, h.later(3));
+        assert_eq!(doc.to_string(), "Xabc");
+        apply(&mut doc, h.jump_to(2));
+        h.undo().unwrap().changes.apply(&mut doc);
+        h.redo().unwrap().changes.apply(&mut doc);
+        assert_eq!(
+            doc.to_string(),
+            "1abc2",
+            "redo follows the branch last walked"
+        );
+        apply(&mut doc, h.earlier_by(Duration::from_secs(3600)));
+        assert_eq!(doc.to_string(), "abc");
+        apply(&mut doc, h.later_by(Duration::from_secs(3600)));
+        assert_eq!(doc.to_string(), "Xabc");
     }
 }
