@@ -1,0 +1,498 @@
+//! The application: the editor, Lua, host commands and pickers, without
+//! any terminal. `run.rs` drives it from a real terminal.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use orbit_core::editor::Handler;
+use orbit_core::theme::{TermPalette, Theme};
+use orbit_core::{Editor, Key, KeyCode, Selection};
+use orbit_lua::Runtime;
+use orbit_tui::input::MouseAction;
+use orbit_tui::PickerView;
+
+use crate::picker::{list_files, Picker, PickerKind};
+
+pub struct AppOptions {
+    /// Skip the user's config.
+    pub clean: bool,
+    pub config_dir: Option<PathBuf>,
+    pub runtime_dir: PathBuf,
+    pub palette: Option<TermPalette>,
+}
+
+/// State the host commands share with the app.
+pub struct Host {
+    pub picker: Option<Picker>,
+    pub palette: Option<TermPalette>,
+    pub theme_dirs: Vec<PathBuf>,
+    /// Theme to restore when the theme picker is cancelled.
+    theme_before: Option<Theme>,
+}
+
+pub struct App {
+    pub rt: Rc<Runtime>,
+    pub host: Rc<RefCell<Host>>,
+}
+
+const HOST_COMMANDS: &[(&str, &str)] = &[
+    ("picker.files", "pick a file"),
+    ("picker.buffers", "pick a buffer"),
+    ("picker.themes", "pick a theme (live preview)"),
+    ("theme.set", "set the theme: theme.set <name>"),
+    ("lua.eval", "run Lua: lua.eval <code>"),
+    ("lua.source", "run a Lua file: lua.source <path>"),
+    ("messages", "show all messages in a buffer"),
+    ("recover", "open buffers saved by a crash"),
+    ("recover.clear", "discard buffers saved by a crash"),
+];
+
+/// `$XDG_CONFIG_HOME/orbit`, `~/.config/orbit` (macOS too), `%APPDATA%\orbit`.
+pub fn default_config_dir() -> Option<PathBuf> {
+    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
+        return Some(PathBuf::from(x).join("orbit"));
+    }
+    if cfg!(windows) {
+        return std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("orbit"));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/orbit"))
+}
+
+/// `$ORBIT_RUNTIME`, else `runtime/` next to the binary or in
+/// `../share/orbit/`, else the source tree (development builds).
+pub fn default_runtime_dir() -> PathBuf {
+    if let Some(r) = std::env::var_os("ORBIT_RUNTIME") {
+        return PathBuf::from(r);
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    {
+        for c in [
+            exe_dir.join("runtime"),
+            exe_dir.join("../share/orbit/runtime"),
+        ] {
+            if c.join("lua/init.lua").is_file() {
+                return c;
+            }
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtime")
+}
+
+impl App {
+    pub fn new(opts: AppOptions) -> Result<App, String> {
+        let mut ed = Editor::new();
+        for (name, desc) in HOST_COMMANDS {
+            ed.commands
+                .define(name, desc, Handler::Host(name.to_string()));
+        }
+        let rt = Runtime::new(Rc::new(RefCell::new(ed))).map_err(|e| e.to_string())?;
+        let mut theme_dirs = Vec::new();
+        if let (false, Some(c)) = (opts.clean, &opts.config_dir) {
+            theme_dirs.push(c.join("themes"));
+        }
+        theme_dirs.push(opts.runtime_dir.join("themes"));
+        let host = Rc::new(RefCell::new(Host {
+            picker: None,
+            palette: opts.palette,
+            theme_dirs,
+            theme_before: None,
+        }));
+        {
+            let host = host.clone();
+            rt.set_host(Rc::new(move |rt, name, args| {
+                run_host(rt, &host, name, args)
+            }));
+        }
+        // Errors in Lua are reported as messages; Orbit still starts.
+        let _ = rt.load_runtime(&opts.runtime_dir.join("lua"));
+        if let (false, Some(c)) = (opts.clean, &opts.config_dir) {
+            let _ = rt.add_lua_path(&c.join("lua"));
+            let init = c.join("init.lua");
+            if init.is_file() {
+                let _ = rt.exec_file(&init);
+            }
+        }
+        let app = App { rt, host };
+        let theme = app.rt.editor.borrow().options.theme.clone();
+        if let Err(e) = app.set_theme(&theme) {
+            app.rt.editor.borrow_mut().error(e);
+        }
+        Ok(app)
+    }
+
+    pub fn set_theme(&self, name: &str) -> Result<(), String> {
+        let h = self.host.borrow();
+        let t = Theme::load(name, &h.theme_dirs, h.palette)?;
+        let mut ed = self.rt.editor.borrow_mut();
+        ed.theme = t;
+        ed.options.theme = name.to_string();
+        Ok(())
+    }
+
+    pub fn open_files(&self, files: &[PathBuf]) {
+        for f in files {
+            let r = self.rt.editor.borrow_mut().open(f);
+            if let Err(e) = r {
+                self.rt
+                    .editor
+                    .borrow_mut()
+                    .error(format!("{}: {e}", f.display()));
+            }
+        }
+        self.rt.fire_events();
+    }
+
+    pub fn handle_key(&self, key: Key) {
+        if self.host.borrow().picker.is_some() {
+            self.picker_key(key);
+            return;
+        }
+        let _ = self.rt.handle_key(key);
+    }
+
+    /// Pasted text goes in at every cursor as one undo step.
+    pub fn paste(&self, text: &str) {
+        self.rt
+            .as_command(|| self.rt.editor.borrow_mut().insert_text(text));
+    }
+
+    pub fn mouse(&self, action: MouseAction) {
+        let mut ed = self.rt.editor.borrow_mut();
+        match action {
+            MouseAction::Click { view, line, col } | MouseAction::Drag { view, line, col } => {
+                let Some(v) = ed.views.get(&view) else { return };
+                let text = ed.buffers[&v.buffer].text.clone();
+                let pos = char_at(&text, line, col, ed.options.tab_width as usize);
+                ed.focus = view;
+                let sel = match action {
+                    MouseAction::Drag { .. } => {
+                        let p = ed.views[&view].selection.primary();
+                        Selection::single(p.anchor, pos)
+                    }
+                    _ => Selection::point(pos),
+                };
+                ed.set_selection(sel);
+                ed.finish_command();
+            }
+            MouseAction::Scroll { view, delta } => {
+                let Some(v) = ed.views.get(&view) else { return };
+                let lines = orbit_core::movement::line_count(ed.buffers[&v.buffer].text.slice(..));
+                let v = ed.views.get_mut(&view).unwrap();
+                v.scroll.0 = (v.scroll.0 as isize + delta)
+                    .clamp(0, lines.saturating_sub(1) as isize)
+                    as usize;
+            }
+        }
+    }
+
+    pub fn picker_view(&self) -> Option<PickerView> {
+        let h = self.host.borrow();
+        let p = h.picker.as_ref()?;
+        Some(PickerView {
+            title: p.title.clone(),
+            query: p.query.clone(),
+            items: p
+                .matches
+                .iter()
+                .take(500)
+                .map(|i| p.items[*i].clone())
+                .collect(),
+            selected: p.selected.min(499),
+            total: p.items.len(),
+        })
+    }
+
+    fn picker_key(&self, key: Key) {
+        let backend = self.rt.editor.borrow().options.picker_backend.clone();
+        let ctrl = key.mods.ctrl;
+        let mut h = self.host.borrow_mut();
+        let Some(p) = h.picker.as_mut() else { return };
+        let mut changed_query = false;
+        match key.code {
+            KeyCode::Esc => {
+                let before = h.theme_before.take();
+                h.picker = None;
+                drop(h);
+                if let Some(t) = before {
+                    self.rt.editor.borrow_mut().theme = t;
+                }
+                return;
+            }
+            KeyCode::Enter => {
+                let p = h.picker.take().unwrap();
+                h.theme_before = None;
+                drop(h);
+                self.accept(p);
+                return;
+            }
+            KeyCode::Up => p.move_selection(-1),
+            KeyCode::Down | KeyCode::Tab => p.move_selection(1),
+            KeyCode::Char('p') if ctrl => p.move_selection(-1),
+            KeyCode::Char('n') if ctrl => p.move_selection(1),
+            KeyCode::Backspace => {
+                p.query.pop();
+                changed_query = true;
+            }
+            KeyCode::Char(c) if !ctrl && !key.mods.alt => {
+                p.query.push(c);
+                changed_query = true;
+            }
+            _ => {}
+        }
+        let msg = if changed_query {
+            p.refilter(&backend)
+        } else {
+            None
+        };
+        let preview = (p.kind == PickerKind::Themes)
+            .then(|| p.current().map(|i| p.items[i].clone()))
+            .flatten();
+        drop(h);
+        if let Some(m) = msg {
+            self.rt.editor.borrow_mut().info(m);
+        }
+        if let Some(name) = preview {
+            let _ = self.set_theme(&name);
+        }
+    }
+
+    fn accept(&self, p: Picker) {
+        let Some(i) = p.current() else { return };
+        match &p.kind {
+            PickerKind::Files => {
+                let _ = self
+                    .rt
+                    .dispatch("file.open", &vec![p.items[i].clone()], None);
+            }
+            PickerKind::Buffers(ids) => {
+                let id = ids[i];
+                self.rt
+                    .as_command(|| self.rt.editor.borrow_mut().show_buffer(id));
+            }
+            PickerKind::Themes => {
+                if let Err(e) = self.set_theme(&p.items[i]) {
+                    self.rt.editor.borrow_mut().error(e);
+                }
+            }
+        }
+    }
+}
+
+/// Char index for a display column on a line (tabs and wide chars count
+/// as their width; past the end clamps to the line end).
+pub fn char_at(text: &orbit_core::Rope, line: usize, col: usize, tab: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    let t = text.slice(..);
+    let line = line.min(orbit_core::movement::line_count(t).saturating_sub(1));
+    let start = t.line_to_char(line);
+    let end = orbit_core::movement::line_end(t, line);
+    let s = t.slice(start..end).to_string();
+    let (mut x, mut c) = (0usize, start);
+    for g in s.graphemes(true) {
+        let w = if g == "\t" {
+            tab.max(1) - x % tab.max(1)
+        } else {
+            unicode_width::UnicodeWidthStr::width(g).max(1)
+        };
+        if col < x + w {
+            return c;
+        }
+        x += w;
+        c += g.chars().count();
+    }
+    end
+}
+
+fn run_host(
+    rt: &Runtime,
+    host: &Rc<RefCell<Host>>,
+    name: &str,
+    args: &orbit_core::Args,
+) -> Result<(), String> {
+    let arg = args.join(" ");
+    match name {
+        "lua.eval" => {
+            if arg.is_empty() {
+                return Err("usage: :lua <code>".into());
+            }
+            rt.exec(&arg, "=:lua")
+        }
+        "lua.source" => {
+            if arg.is_empty() {
+                return Err("usage: :source <file>".into());
+            }
+            rt.exec_file(Path::new(&arg))
+        }
+        "theme.set" if !arg.is_empty() => {
+            let h = host.borrow();
+            let t = Theme::load(&arg, &h.theme_dirs, h.palette)?;
+            let mut ed = rt.editor.borrow_mut();
+            ed.theme = t;
+            ed.options.theme = arg;
+            Ok(())
+        }
+        "theme.set" | "picker.themes" => {
+            let mut h = host.borrow_mut();
+            let names = Theme::available(&h.theme_dirs);
+            let mut p = Picker::new(PickerKind::Themes, "themes", names);
+            let current = rt.editor.borrow().options.theme.clone();
+            if let Some(i) = p.items.iter().position(|n| *n == current) {
+                p.selected = i;
+            }
+            h.theme_before = Some(rt.editor.borrow().theme.clone());
+            h.picker = Some(p);
+            Ok(())
+        }
+        "picker.files" => {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let files = list_files(&cwd, 50_000);
+            host.borrow_mut().picker = Some(Picker::new(PickerKind::Files, "files", files));
+            Ok(())
+        }
+        "picker.buffers" => {
+            let ed = rt.editor.borrow();
+            let (ids, names): (Vec<_>, Vec<_>) = ed
+                .buffers
+                .values()
+                .map(|b| {
+                    let name = b
+                        .path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| b.name());
+                    (
+                        b.id,
+                        format!("{}{}", name, if b.modified { " [+]" } else { "" }),
+                    )
+                })
+                .unzip();
+            drop(ed);
+            host.borrow_mut().picker =
+                Some(Picker::new(PickerKind::Buffers(ids), "buffers", names));
+            Ok(())
+        }
+        "messages" => {
+            let mut ed = rt.editor.borrow_mut();
+            let text: String = ed
+                .messages
+                .iter()
+                .map(|m| format!("{}\n", m.text))
+                .collect();
+            let id = ed.new_buffer(orbit_core::Rope::from_str(&text), None);
+            ed.show_buffer(id);
+            let len = ed.text().len_chars();
+            ed.set_selection(Selection::single(
+                len.saturating_sub(1),
+                len.saturating_sub(1),
+            ));
+            Ok(())
+        }
+        "recover" => {
+            let dir = crate::recovery::recovery_dir();
+            let n = crate::recovery::recover(&mut rt.editor.borrow_mut(), &dir);
+            rt.editor.borrow_mut().info(format!(
+                "recovered {n} buffer(s); :recover-clear removes the saved copies"
+            ));
+            Ok(())
+        }
+        "recover.clear" => {
+            crate::recovery::clear(&crate::recovery::recovery_dir()).map_err(|e| e.to_string())?;
+            rt.editor.borrow_mut().info("recovery files removed");
+            Ok(())
+        }
+        other => Err(format!("{other}: not available")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_core::testing::state;
+
+    fn app() -> App {
+        App::new(AppOptions {
+            clean: true,
+            config_dir: None,
+            runtime_dir: default_runtime_dir(),
+            palette: None,
+        })
+        .unwrap()
+    }
+
+    fn feed(app: &App, keys: &str) {
+        for k in Key::parse_seq(keys).unwrap() {
+            app.handle_key(k);
+        }
+    }
+
+    #[test]
+    fn paste_inserts_at_all_cursors_one_undo() {
+        let app = app();
+        app.paste("ab\ncd\n");
+        feed(&app, "ggC");
+        app.paste("X");
+        assert_eq!(app.rt.editor.borrow().text().to_string(), "Xab\nXcd\n");
+        feed(&app, "u");
+        assert_eq!(app.rt.editor.borrow().text().to_string(), "ab\ncd\n");
+    }
+
+    #[test]
+    fn click_sets_cursor() {
+        let app = app();
+        app.paste("a\tbc\n👍x\n");
+        let view = app.rt.editor.borrow().focus;
+        // tab spans columns 1..4 (tab width 4), so column 5 is `c`
+        app.mouse(MouseAction::Click {
+            view,
+            line: 0,
+            col: 5,
+        });
+        assert_eq!(
+            state(&app.rt.editor.borrow()).lines().next().unwrap(),
+            "a\tb#[c|]#"
+        );
+        // 👍 is two columns wide: column 1 is still the emoji, 2 is x
+        app.mouse(MouseAction::Click {
+            view,
+            line: 1,
+            col: 2,
+        });
+        assert!(state(&app.rt.editor.borrow()).contains("👍#[x|]#"));
+    }
+
+    #[test]
+    fn default_keymap_and_theme_load() {
+        let app = app();
+        assert_eq!(app.rt.editor.borrow().theme.name, "terminal");
+        feed(&app, "<space>t");
+        assert!(
+            app.host.borrow().picker.is_some(),
+            "space t opens the theme picker"
+        );
+        feed(&app, "onedark<ret>");
+        assert_eq!(app.rt.editor.borrow().theme.name, "onedark");
+    }
+
+    #[test]
+    fn theme_picker_escape_restores() {
+        let app = app();
+        feed(&app, ":theme<ret>");
+        feed(&app, "gruv");
+        assert_eq!(app.rt.editor.borrow().theme.name, "gruvbox", "live preview");
+        feed(&app, "<esc>");
+        assert_eq!(app.rt.editor.borrow().theme.name, "terminal");
+    }
+
+    #[test]
+    fn lua_eval_from_prompt() {
+        let app = app();
+        feed(&app, ":lua orbit.message('hi from lua')<ret>");
+        assert_eq!(
+            app.rt.editor.borrow().last_message().unwrap().text,
+            "hi from lua"
+        );
+    }
+}

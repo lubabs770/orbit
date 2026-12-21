@@ -12,3 +12,7 @@ orbit-tui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 interprocess.workspace = true
+nucleo-matcher.workspace = true
+ignore.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true

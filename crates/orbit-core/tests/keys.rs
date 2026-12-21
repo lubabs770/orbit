@@ -250,3 +250,37 @@ fn append_line_end_then_escape_lands_on_typed_char() {
     keys("#[a|]#\nb", "ox<esc>", "a\n#[x|]#\nb");
     keys("#[a|]#b\ncd", "A<esc>", "a#[b|]#\ncd");
 }
+
+#[test]
+fn save_without_path_errors_and_keeps_modified() {
+    let mut ed = editor("#[a|]#");
+    feed(&mut ed, "ix<esc>:w<ret>");
+    assert!(ed.last_message().unwrap().text.contains("no file name"));
+    assert!(ed.buffer().modified);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_readonly_dir_errors_keeps_buffer() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("orbit-ro-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("f.txt");
+    std::fs::write(&p, "keep").unwrap();
+    let mut ed = editor("#[|]#");
+    ed.open(&p).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    feed(&mut ed, "ix<esc>:w<ret>");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // as root the write succeeds; only check the failure path
+    if std::fs::read_to_string(&p).unwrap() == "keep" {
+        assert!(ed.last_message().unwrap().text.contains("f.txt"));
+        assert!(
+            ed.buffer().modified,
+            "failed save leaves the buffer modified"
+        );
+        assert_eq!(ed.text().to_string(), "xkeep");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

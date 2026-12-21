@@ -16,9 +16,11 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Task 8: built-in Lua in runtime/lua (Helix keymap matching the Rust defaults, statusline with mode/file/branch/line:col, which-key defaults)
 - Task 9: JSON-RPC state socket (state.get, command.list/run, buffer.read/edit, selection.set, events.subscribe) + `orbit ctl`; offsets in bytes like Lua
 - Task 10: TUI renderer (gutter, syntax colours, selections/cursors, splits, bordered floats, which-key panel, picker, statusline/prompt, soft wrap, wide chars), terminal palette query (OSC 4/10/11 + DA1), cursor trail, key/mouse translation
+- Task 11: App + terminal main loop (input thread, socket wakeups, which-key timing, trail ticks), pickers (files/buffers/themes; nucleo or host fzf with fallback; live theme preview), mouse (click/drag/scroll), bracketed paste, host commands (:lua, :source, :theme, :messages)
+- Task 12: CLI (`orbit [--clean] [FILES]`, `orbit ctl`), panic hook restores the terminal + saves unsaved buffers, `:recover` / `:recover-clear`
 
 ## Doing
-- Task 11: main loop, pickers, mouse, terminal setup
+- Task 11 step 6: manual smoke run in my own pane
 
 ## Next
 - Task 8 built-in Lua (keymap/statusline), 9 socket + orbit ctl, 10 TUI, 11 main loop + pickers, 12 CLI/recovery, 13 release + docs
