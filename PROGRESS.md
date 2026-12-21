@@ -24,9 +24,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Final opus whole-branch review: 9 findings, all fixed — crash save now works when a command panics mid-borrow (catch_unwind), runaway Lua stopped after 2 s (instruction hook; JIT off so it fires), paste goes to the prompt/picker, palette query waits for DA1 (no stray keys over SSH), saves write through symlinks with a 0600 temp file, terminal restored on every startup error path, horizontal scroll by display columns, tiny-terminal panics, file picker walk time-capped
 - Perf on a 50k-line Rust file (debug build): open 55 ms, frame ~2 ms, edits 3-9 ms; a syntax error at the top used to cost 1.4 s per key, now capped at 50 ms (reparse budget, old tree kept) + tree-sitter/LuaJIT optimised in dev builds
 - Dogfooding: seeded random editing on Orbit's own sources (7,200 steps over Rust/Lua/TOML/Markdown: selections valid, undo-all restores the file exactly, redo-all returns) and through the full app (600 steps incl. prompts, pickers, splits, floats, rendered at 3x3..200x60). No new bugs beyond the review's.
+- System clipboard: `<space>y` copy, `<space>p`/`<space>P` paste; pbcopy/wl-copy/xclip/xsel/clip.exe, OSC 52 fallback for SSH; no new crates; verified live on macOS
 
 ## Doing
-- M1 hardening: clipboard, more themes, markdown
+- M1 hardening: more themes, markdown
 
 ## Next
 - Follow-up: SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)

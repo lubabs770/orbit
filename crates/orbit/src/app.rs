@@ -44,6 +44,15 @@ const HOST_COMMANDS: &[(&str, &str)] = &[
     ("lua.eval", "run Lua: lua.eval <code>"),
     ("lua.source", "run a Lua file: lua.source <path>"),
     ("messages", "show all messages in a buffer"),
+    ("clipboard.yank", "copy selections to the system clipboard"),
+    (
+        "clipboard.paste_after",
+        "paste the system clipboard after selections",
+    ),
+    (
+        "clipboard.paste_before",
+        "paste the system clipboard before selections",
+    ),
     ("recover", "open buffers saved by a crash"),
     ("recover.clear", "discard buffers saved by a crash"),
 ];
@@ -387,6 +396,33 @@ fn run_host(
                 len.saturating_sub(1),
             ));
             Ok(())
+        }
+        "clipboard.yank" => {
+            let text = {
+                let ed = rt.editor.borrow();
+                let t = ed.text().slice(..);
+                ed.selection()
+                    .iter()
+                    .map(|r| t.slice(r.from()..r.to()).to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            // OSC 52 only from the real terminal loop, never from tests
+            let how = crate::clipboard::copy(&text, std::env::var_os("ORBIT_SOCKET").is_some())?;
+            rt.editor
+                .borrow_mut()
+                .info(format!("copied {} chars ({how})", text.chars().count()));
+            Ok(())
+        }
+        "clipboard.paste_after" | "clipboard.paste_before" => {
+            let text = crate::clipboard::paste()?;
+            rt.editor.borrow_mut().registers.insert('"', vec![text]);
+            let cmd = if name.ends_with("after") {
+                "edit.paste_after"
+            } else {
+                "edit.paste_before"
+            };
+            rt.dispatch(cmd, &vec![], None)
         }
         "recover" => {
             let dir = crate::recovery::recovery_dir();

@@ -46,6 +46,8 @@ local normal = {
   ["<space>ww"] = "window.focus_next", ["<space>wq"] = "window.close",
   ["<space>wo"] = "window.only",
   ["<space>F"] = "float.open_scratch", ["<space>q"] = "float.close",
+  ["<space>y"] = "clipboard.yank",
+  ["<space>p"] = "clipboard.paste_after", ["<space>P"] = "clipboard.paste_before",
 }
 
 for keys, cmd in pairs(normal) do

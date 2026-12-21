@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod cli;
+pub mod clipboard;
 pub mod ctl;
 pub mod picker;
 pub mod recovery;
