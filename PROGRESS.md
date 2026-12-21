@@ -27,12 +27,17 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - System clipboard: `<space>y` copy, `<space>p`/`<space>P` paste; pbcopy/wl-copy/xclip/xsel/clip.exe, OSC 52 fallback for SSH; no new crates; verified live on macOS
 - Themes: 36 shipped (32 more ported from Helix: tokyonight, nord, dracula, catppuccin x4, rose_pine x3, kanagawa, everforest, ayu x3, github, monokai, solarized, modus, …) + `inherits` support
 - Markdown: block-level highlighting (headings, lists, fences, quotes, tables) with Helix capture names. Inline markup (emphasis, code spans, links) needs grammar injection per paragraph: follow-up, not cheap.
+- M2 proposal written for Sam: docs/superpowers/specs/M2-proposal.md (8 decisions, options + recommendation each). M2 is NOT started; it waits on Sam's choices.
 
 ## Doing
-- M2 proposal doc (decisions for Sam)
+- Nothing in progress. M1 done + hardened; waiting for Sam (default theme, M2 decisions, release tag).
 
-## Next
-- Follow-up: SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
+## Next (follow-ups, none blocking)
+- SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
+- Markdown inline highlighting (grammar injection)
+- File picker: stream the walk from a thread instead of a 400 ms cap
+- Remaining ~150 Helix themes; dynamic grammars; undo tree; buffer tab line rendering
+- Packaging (Homebrew/AUR/winget) after Sam tags a release
 
 ## Decisions taken for Sam (open items, sensible defaults)
 - Default shipped theme: `terminal` until Sam picks one.
