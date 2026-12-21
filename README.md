@@ -65,7 +65,7 @@ end, { desc = "say hello" })
 orbit.on("buffer.saved", function(ev) orbit.message("saved " .. ev.buffer:name()) end)
 ```
 
-The full API: [docs/lua-api.md](docs/lua-api.md). Themes use Helix's format; the
+Start with the [user guide](docs/user-guide.md); example plugins are in [examples/](examples). The full API: [docs/lua-api.md](docs/lua-api.md). Themes use Helix's format; the
 built-in `terminal` theme follows your terminal's own colours.
 
 ## Talk to it: `orbit ctl`

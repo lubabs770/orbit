@@ -1,0 +1,232 @@
+# Orbit user guide
+
+Orbit is a modal terminal editor. If you know Helix, you already know most
+of it; if you know Vim, the main difference is the order: **select first,
+then act**. This guide covers everything in Milestone 1. The Lua API has its
+own reference: [lua-api.md](lua-api.md).
+
+## 1. First run
+
+```sh
+orbit notes.md src/main.rs     # open files
+orbit                          # an empty scratch buffer
+orbit --clean file.txt         # skip your config (for when it's broken)
+```
+
+The bottom line is the statusline: mode (`NOR`, `INS`, `SEL`), file name
+(`[+]` when unsaved), git branch, and `line:column`. Messages appear there
+too; `:messages` shows the full history.
+
+Quit with `:q` (refuses if anything is unsaved), `:q!` to discard, `:wq` to
+save and quit.
+
+## 2. Modes and the selection model
+
+| Mode | Enter with | What keys do |
+| --- | --- | --- |
+| Normal | `<esc>` | move, select, act on the selection |
+| Insert | `i a I A o O` | type text |
+| Select | `v` | movements *extend* the selection instead of replacing it |
+| Prompt | `:` `/` `s` | type a command, search or regex |
+
+There is always a selection. A plain cursor is a one-character selection.
+Movements select what they move over: `w` selects the next word, `x` the
+line. Then an action applies to it: `d` deletes, `c` deletes and enters
+insert mode, `y` yanks, `r<char>` replaces every character.
+
+So "delete a word" is `wd`, "change a line" is `xc`, "delete three lines"
+is `xxxd` or `3xd`.
+
+Counts go before a key: `3w`, `5j`, `2f,`.
+
+## 3. Multiple cursors
+
+Every action works on every selection at once.
+
+| Keys | What |
+| --- | --- |
+| `C` / `<A-C>` | add a cursor on the line below / above |
+| `s` + regex + `<ret>` | select every match inside the selection |
+| `<A-s>` | split the selection into one per line |
+| `%` | select the whole file (then `s` to pick matches) |
+| `,` | keep only the primary selection |
+| `;` | collapse each selection to its cursor |
+
+Example: rename `foo` to `bar` in a block: select the block (`x` a few
+times), `sfoo<ret>`, `c`, type `bar`, `<esc>`.
+
+## 4. Moving around
+
+| Keys | What |
+| --- | --- |
+| `h j k l` | left, down, up, right |
+| `w b e`, `W B E` | word start / back / end (capitals: whitespace-separated words) |
+| `f t F T` + char | to / till a character on the line, forward or back |
+| `gg`, `ge`, `G` + count | start of file, end of file, go to line |
+| `gh gl gs` | line start, line end, first non-blank |
+| `/` text `<ret>`, `n N` | search, next, previous |
+| `:12` | go to line 12 |
+
+The mouse works too: click to place the cursor, drag to select, scroll.
+
+## 5. Editing
+
+| Keys | What |
+| --- | --- |
+| `i a` | insert before / after the selection |
+| `I A` | insert at line start / end |
+| `o O` | open a line below / above |
+| `d c y` | delete, change, yank |
+| `p P` | paste after / before |
+| `<gt> <lt>` (`>` `<`) | indent, unindent |
+| `J` | join lines |
+| `~` | toggle case |
+| `u U` | undo, redo |
+| `<space>y`, `<space>p`, `<space>P` | system clipboard copy, paste after, before |
+
+The system clipboard uses `pbcopy`/`pbpaste` on macOS, `wl-copy`, `xclip`
+or `xsel` on Linux, and `clip.exe` on Windows. Over SSH, copying falls back
+to the terminal's OSC 52 clipboard if no tool is found.
+
+### The undo tree
+
+Every command is one undo step. Undoing and then editing does not lose the
+undone work: it is kept as a branch.
+
+```
+:earlier         one step back in time (any branch)
+:earlier 10      ten steps back
+:earlier 5m      the text as it was five minutes ago (s, m, h, d)
+:later 2h        forward again
+```
+
+`u`/`U` walk the current branch; `:earlier`/`:later` walk time.
+
+## 6. Files, buffers, windows
+
+| Keys / command | What |
+| --- | --- |
+| `<space>f` | file picker (fuzzy; respects `.gitignore`) |
+| `<space>b` | buffer picker |
+| `:e path` | open a file |
+| `:w`, `:w path` | save, save as |
+| `:bn :bp :bc` | next, previous, close buffer |
+| `:vs`, `:sp` | split vertically, horizontally |
+| `<space>w` or `<C-w>` then `v s w q o` | split, split, next window, close, only |
+| `<space>F`, `<space>q` | open a floating scratch window, close it |
+
+Floats can nest: open a float from inside a float.
+
+Saves are atomic (a temporary file, then rename), keep the file's
+permissions, and write through symlinks.
+
+Pickers: type to filter, `<up>/<down>` or `<C-n>/<C-p>` to move, `<ret>` to
+open, `<esc>` to cancel. To use your own `fzf` for matching, set
+`orbit.option.set("picker_backend", "fzf")` (`ORBIT_FZF` picks the binary).
+
+## 7. Commands and the which-key panel
+
+Every key runs a named command, and `:` accepts any command name, so
+`:move.down` works like `j`. `orbit ctl commands` lists them all.
+
+Press `<space>` and wait: a panel lists what can follow. The delay is
+`which_key_delay_ms` (400 by default); `which_key = false` turns it off.
+
+## 8. Themes
+
+`<space>t` opens the theme picker with live preview; `<esc>` restores the
+previous theme. `:theme gruvbox` switches directly.
+
+Orbit ships 36 themes ported from Helix, plus `terminal`, which uses your
+terminal's own 16 colours and background, so Orbit matches whatever your
+terminal is set to. Your own themes go in `~/.config/orbit/themes/` in
+Helix's format; `inherits = "onedark"` extends an existing one.
+
+## 9. Configuration
+
+Config is Lua, in `~/.config/orbit/init.lua` (`$XDG_CONFIG_HOME/orbit`,
+`%APPDATA%\orbit` on Windows).
+
+```lua
+orbit.option.set("theme", "catppuccin_mocha")
+orbit.option.set("line_numbers", "relative")
+orbit.option.set("soft_wrap", true)
+orbit.option.set("tab_width", 4)
+orbit.option.set("cursor_trail", false)
+
+orbit.keymap.set("normal", "<space>h", function()
+  orbit.message("hello")
+end, { desc = "say hello" })
+```
+
+Options: `theme`, `theme_background`, `which_key`, `which_key_delay_ms`,
+`line_numbers` (`absolute`/`relative`/`off`), `soft_wrap`, `buffer_tabs`,
+`picker_backend` (`nucleo`/`fzf`), `cursor_trail`, `cursor_trail_len`,
+`cursor_trail_ms`, `mouse`, `tab_width`, `scrolloff`.
+
+Try things live: `:lua orbit.option.set("soft_wrap", true)`, or
+`:source ~/.config/orbit/init.lua` after editing your config.
+
+A broken config never stops Orbit from starting: the error goes to
+`*messages*` and the defaults stay.
+
+### Plugins
+
+There is no plugin manager. A plugin is a Lua file in
+`~/.config/orbit/lua/` that you `require` from `init.lua`. Orbit's own
+keymap, statusline and which-key are Lua in `runtime/lua/`: read them, copy
+them, override them.
+
+Three examples ship in [`examples/`](../examples), each tested in CI:
+
+- `surround.lua`: `<space>s(` wraps every selection in `()`, `<space>sd`
+  removes the surrounding pair.
+- `trim-whitespace.lua`: `:trim` strips trailing whitespace in one undo
+  step; optional trim on save.
+- `word-count.lua`: a word count in the statusline and `:words`.
+
+```lua
+-- init.lua
+require("surround")
+require("trim-whitespace").on_save = true
+require("word-count")
+```
+
+A runaway plugin (an infinite loop) is stopped after 2 seconds with an
+error instead of freezing the editor.
+
+## 10. Scripting from outside: `orbit ctl`
+
+Each running Orbit listens on a private local socket and sets
+`ORBIT_SOCKET` for programs started from it. `orbit ctl` talks to it (the
+newest instance by default, or `--socket PATH`).
+
+```sh
+orbit ctl state              # mode, buffers, views, selections (JSON)
+orbit ctl run file.save      # run any command
+orbit ctl read 1             # buffer 1's text
+orbit ctl sel get            # selections of the focused view
+orbit ctl raw buffer.edit '{"id":1,"from":0,"to":0,"text":"hi"}'
+```
+
+The protocol is JSON-RPC 2.0, one object per line. Methods: `state.get`,
+`command.list`, `command.run`, `buffer.read`, `buffer.edit`,
+`selection.set`, `events.subscribe`. Offsets are bytes.
+
+## 11. Crash recovery
+
+If Orbit crashes it restores your terminal and saves unsaved buffers to
+`~/.local/state/orbit/recovery` (private to you). On the next start it
+tells you; `:recover` opens them (with their original paths, marked
+unsaved) and `:recover-clear` deletes them.
+
+## 12. Troubleshooting
+
+| Symptom | Try |
+| --- | --- |
+| Config error at startup | `:messages`, or start with `orbit --clean` |
+| Colours look wrong | `:theme onedark` (a fixed palette), or check `$COLORTERM` for truecolor |
+| `terminal` theme shows defaults | your terminal didn't answer the colour query (some multiplexers block it) |
+| Clipboard does nothing on Linux | install `wl-clipboard` (Wayland) or `xclip` (X11) |
+| `orbit ctl` finds nothing | run it from a shell started inside Orbit, or pass `--socket` |
+| Can't find `runtime/` | set `ORBIT_RUNTIME=/path/to/orbit/runtime` |

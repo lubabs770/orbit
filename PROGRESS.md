@@ -30,9 +30,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - M2 proposal written for Sam: docs/superpowers/specs/M2-proposal.md (8 decisions, options + recommendation each). M2 is NOT started; it waits on Sam's choices.
 - Undo tree (Helix-style): undo-then-edit keeps the old branch; `:earlier`/`:later` with a count or a time (`10m`, `2h`); redo follows the branch last walked; dogfood test round-trips root ↔ newest
 - Security review (opus) of socket / ctl / recovery: 9 findings, all fixed — control characters in files or names no longer reach the terminal (escape-sequence injection), socket + recovery folders must be real 0700 dirs owned by us (no symlink tricks in /tmp), `ctl` trusts `latest` only from such a folder, ORBIT_SOCKET set only once the server listens, unguessable endpoint names, owner-only Windows pipe ACL, recovery files 0600 + sidecar naming bug fixed, socket line cap 16 MiB + slow clients dropped instead of queued forever, temp-file chmod on the handle, palette overflow. No `unsafe` besides one getuid call.
+- docs/user-guide.md (modes, multi-cursor, undo tree, windows, themes, config, plugins, ctl, recovery, troubleshooting) + 3 example plugins in examples/ (surround, trim-whitespace, word-count), each tested (crates/orbit-lua/tests/examples.rs)
 
 ## Doing
-- Batch 2: undo tree, user guide + example plugins, security review (opus, running)
+- Nothing in progress. Batch 2 done; waiting for Sam (default theme, M2 decisions, release tag).
 
 ## Next (follow-ups, none blocking)
 - SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
