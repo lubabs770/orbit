@@ -70,6 +70,13 @@ pub fn style(s: theme::Style) -> Style {
 }
 
 fn put(buf: &mut Buffer, x: u16, y: u16, sym: &str, st: Style) {
+    // Raw control characters (ESC, CR, BEL...) from file contents or names
+    // would be sent to the terminal as escape sequences: show a placeholder.
+    let sym = if sym.chars().any(char::is_control) {
+        "\u{fffd}"
+    } else {
+        sym
+    };
     if let Some(c) = buf.cell_mut((x, y)) {
         c.set_symbol(sym).set_style(st);
     }
@@ -619,6 +626,17 @@ mod tests {
         let buf = render(&ed, 12, 3, None);
         // gutter is 3 columns (" 1 "), 👍 takes 2, so x is at column 5
         assert_eq!(buf.cell((5, 0)).unwrap().symbol(), "x", "{:?}", r[0]);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let ed = editor("#[a|]#\x1b]52;c;aGk=\x07b\rc");
+        let buf = render(&ed, 30, 4, None);
+        assert!(buf
+            .content
+            .iter()
+            .all(|c| !c.symbol().chars().any(char::is_control)));
+        assert!(rows(&buf)[0].contains('\u{fffd}'), "{:?}", rows(&buf));
     }
 
     #[test]

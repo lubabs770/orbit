@@ -5,9 +5,9 @@
 //! but channels.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::Arc;
 
 use interprocess::local_socket::{prelude::*, ListenerOptions, Stream};
@@ -195,16 +195,28 @@ pub fn socket_dir() -> PathBuf {
 
 /// The endpoint name for this process: a socket path on Unix, a pipe name
 /// on Windows.
+/// The name carries the pid plus clock noise so another process can't
+/// guess it ahead of time and squat it.
 pub fn default_endpoint() -> String {
+    let noise = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() ^ (d.as_secs() as u32))
+        .unwrap_or(0);
+    let name = format!("orbit-{}-{noise:08x}", std::process::id());
     if cfg!(windows) {
-        format!("orbit-{}", std::process::id())
+        name
     } else {
         socket_dir()
-            .join(format!("orbit-{}.sock", std::process::id()))
+            .join(format!("{name}.sock"))
             .display()
             .to_string()
     }
 }
+
+/// Longest request line accepted from a client.
+const MAX_LINE: u64 = 16 << 20;
+/// Messages queued for one client before it is dropped as too slow.
+const MAX_QUEUED: usize = 1024;
 
 pub(crate) fn to_name(endpoint: &str) -> std::io::Result<interprocess::local_socket::Name<'_>> {
     #[cfg(windows)]
@@ -220,13 +232,13 @@ pub(crate) fn to_name(endpoint: &str) -> std::io::Result<interprocess::local_soc
 enum Incoming {
     Request { conn: u64, line: String },
     Closed(u64),
-    Opened(u64, Sender<String>),
+    Opened(u64, SyncSender<String>),
 }
 
 pub struct Server {
     pub endpoint: String,
     rx: Receiver<Incoming>,
-    conns: HashMap<u64, Sender<String>>,
+    conns: HashMap<u64, SyncSender<String>>,
     subscribers: Vec<u64>,
 }
 
@@ -235,26 +247,29 @@ impl Server {
     /// request arrives, so the main loop can call [`Server::poll`].
     pub fn start(endpoint: &str, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Server> {
         if !cfg!(windows) {
-            let dir = socket_dir();
-            std::fs::create_dir_all(&dir)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                // The private folder is what keeps other users out.
-                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-            }
+            // The private folder is what keeps other users out.
+            crate::private_dir(&socket_dir(), true)?;
         }
-        let listener = ListenerOptions::new()
+        let opts = ListenerOptions::new()
             .name(to_name(endpoint)?)
-            .try_overwrite(true)
-            .create_sync()?;
+            .try_overwrite(true);
+        #[cfg(windows)]
+        let opts = {
+            use interprocess::os::windows::local_socket::ListenerOptionsExt;
+            use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+            // Protected DACL: full access for the owner only.
+            let sddl: Vec<u16> = "D:P(A;;GA;;;OW)".encode_utf16().chain([0]).collect();
+            let sddl = widestring::U16CStr::from_slice(&sddl).map_err(std::io::Error::other)?;
+            opts.security_descriptor(SecurityDescriptor::deserialize(sddl)?)
+        };
+        let listener = opts.create_sync()?;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for (id, conn) in (1u64..).zip(listener.incoming().flatten()) {
                 spawn_conn(id, conn, tx.clone(), wake.clone());
             }
         });
-        if let Ok(()) = std::fs::create_dir_all(socket_dir()) {
+        if crate::private_dir(&socket_dir(), true).is_ok() {
             let _ = std::fs::write(socket_dir().join("latest"), endpoint);
         }
         Ok(Server {
@@ -265,6 +280,11 @@ impl Server {
         })
     }
 
+    fn drop_conn(&mut self, id: u64) {
+        self.conns.remove(&id);
+        self.subscribers.retain(|c| *c != id);
+    }
+
     /// Handles pending requests and sends new events to subscribers.
     pub fn poll(&mut self, rt: &Runtime) {
         while let Ok(msg) = self.rx.try_recv() {
@@ -272,10 +292,7 @@ impl Server {
                 Incoming::Opened(id, tx) => {
                     self.conns.insert(id, tx);
                 }
-                Incoming::Closed(id) => {
-                    self.conns.remove(&id);
-                    self.subscribers.retain(|c| *c != id);
-                }
+                Incoming::Closed(id) => self.drop_conn(id),
                 Incoming::Request { conn, line } => {
                     let (id, out) = match serde_json::from_str::<Request>(&line) {
                         Ok(req) => {
@@ -292,7 +309,9 @@ impl Server {
                     };
                     // Requests without an id are notifications: no reply.
                     if let (Some(id), Some(tx)) = (id, self.conns.get(&conn)) {
-                        let _ = tx.send(response(id, out));
+                        if let Err(TrySendError::Full(_)) = tx.try_send(response(id, out)) {
+                            self.drop_conn(conn);
+                        }
                     }
                 }
             }
@@ -303,10 +322,19 @@ impl Server {
         }
         for ev in events {
             let line = json!({"jsonrpc": "2.0", "method": "event", "params": ev}).to_string();
-            for c in &self.subscribers {
-                if let Some(tx) = self.conns.get(c) {
-                    let _ = tx.send(line.clone());
-                }
+            let slow: Vec<u64> = self
+                .subscribers
+                .iter()
+                .filter(|c| {
+                    self.conns.get(c).is_some_and(|tx| {
+                        matches!(tx.try_send(line.clone()), Err(TrySendError::Full(_)))
+                    })
+                })
+                .copied()
+                .collect();
+            // a client that stopped reading is dropped, never waited on
+            for c in slow {
+                self.drop_conn(c);
             }
         }
     }
@@ -326,7 +354,7 @@ impl Drop for Server {
 
 fn spawn_conn(id: u64, conn: Stream, tx: Sender<Incoming>, wake: Arc<dyn Fn() + Send + Sync>) {
     let conn = Arc::new(conn);
-    let (out_tx, out_rx) = mpsc::channel::<String>();
+    let (out_tx, out_rx) = mpsc::sync_channel::<String>(MAX_QUEUED);
     let _ = tx.send(Incoming::Opened(id, out_tx));
     let writer = conn.clone();
     std::thread::spawn(move || {
@@ -340,9 +368,19 @@ fn spawn_conn(id: u64, conn: Stream, tx: Sender<Incoming>, wake: Arc<dyn Fn() + 
         }
     });
     std::thread::spawn(move || {
-        let reader = BufReader::new(&*conn);
-        for line in reader.lines() {
-            let Ok(line) = line else { break };
+        let mut reader = BufReader::new(&*conn);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match (&mut reader).take(MAX_LINE).read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                // over the cap without a newline: drop the client
+                Ok(n) if n as u64 == MAX_LINE && buf.last() != Some(&b'\n') => break,
+                Ok(_) => {}
+            }
+            let Ok(line) = String::from_utf8(std::mem::take(&mut buf)) else {
+                break;
+            };
             if line.trim().is_empty() {
                 continue;
             }

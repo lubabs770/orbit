@@ -40,6 +40,7 @@ pub fn parse(bytes: &[u8]) -> Option<TermPalette> {
 fn rgb(s: &str) -> Option<(u8, u8, u8)> {
     let s = s.strip_prefix("rgb:")?;
     let mut it = s.split('/').map(|h| {
+        let h = h.get(..4).unwrap_or(h);
         let v = u32::from_str_radix(h, 16).ok()?;
         let max = (1u32 << (4 * h.len().min(4))) - 1;
         Some((v * 255 / max.max(1)) as u8)
@@ -152,5 +153,10 @@ mod tests {
             parse(b"\x1b]11;rgb:0/0/0\x07\x1b[?62c").is_none(),
             "missing colours"
         );
+    }
+
+    #[test]
+    fn overlong_components_do_not_overflow() {
+        assert_eq!(rgb("rgb:ffffffffff/0/0"), Some((255, 0, 0)));
     }
 }

@@ -101,8 +101,6 @@ fn main_loop(app: &App) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<AppEvent>();
 
     let endpoint = default_endpoint();
-    // Children (shells, agents) find this instance through ORBIT_SOCKET.
-    std::env::set_var("ORBIT_SOCKET", &endpoint);
     let wake_tx = std::sync::Mutex::new(tx.clone());
     let mut server = match Server::start(
         &endpoint,
@@ -112,7 +110,12 @@ fn main_loop(app: &App) -> Result<(), String> {
             }
         }),
     ) {
-        Ok(s) => Some(s),
+        Ok(s) => {
+            // Children (shells, agents) find this instance through
+            // ORBIT_SOCKET; only set once something is really listening.
+            std::env::set_var("ORBIT_SOCKET", &endpoint);
+            Some(s)
+        }
         Err(e) => {
             app.rt
                 .editor

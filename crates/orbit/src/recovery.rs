@@ -18,9 +18,36 @@ pub fn recovery_dir() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
     };
-    base.unwrap_or_else(std::env::temp_dir)
-        .join("orbit")
-        .join("recovery")
+    match base {
+        Some(b) => b.join("orbit").join("recovery"),
+        // no home: a per-user folder in temp, checked by private_dir
+        None => std::env::temp_dir().join(format!(
+            "orbit-recovery-{}",
+            std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_default()
+        )),
+    }
+}
+
+/// `<file>.orbit-path`: the sidecar holding the buffer's original path.
+fn sidecar(file: &Path) -> PathBuf {
+    let mut s = file.as_os_str().to_owned();
+    s.push(".orbit-path");
+    PathBuf::from(s)
+}
+
+/// Creates `path` only if new, readable by this user alone.
+fn write_private(path: &Path, data: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)?.write_all(data.as_bytes())
 }
 
 fn sanitize(s: &str) -> String {
@@ -37,7 +64,7 @@ fn sanitize(s: &str) -> String {
 
 /// Writes every modified buffer; returns how many were written.
 pub fn write_recovery(ed: &Editor, dir: &Path) -> std::io::Result<usize> {
-    std::fs::create_dir_all(dir)?;
+    crate::private_dir(dir, true)?;
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -45,13 +72,13 @@ pub fn write_recovery(ed: &Editor, dir: &Path) -> std::io::Result<usize> {
     let mut n = 0;
     for b in ed.buffers.values().filter(|b| b.modified) {
         let file = dir.join(format!("{ts}-{}-{}", b.id, sanitize(&b.name())));
-        std::fs::write(&file, b.text.to_string())?;
+        write_private(&file, &b.text.to_string())?;
         let original = b
             .path
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        std::fs::write(file.with_extension("orbit-path"), original)?;
+        write_private(&sidecar(&file), &original)?;
         n += 1;
     }
     Ok(n)
@@ -59,15 +86,24 @@ pub fn write_recovery(ed: &Editor, dir: &Path) -> std::io::Result<usize> {
 
 /// Recovered files: (content file, original path if it had one).
 pub fn list(dir: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
+    // a folder someone else controls could plant content and target paths
+    if crate::private_dir(dir, false).is_err() {
+        return Vec::new();
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out: Vec<_> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_none_or(|x| x != "orbit-path"))
+        // a sidecar is `<content>.orbit-path` next to its content file
+        .filter(|p| {
+            !p.to_str()
+                .and_then(|s| s.strip_suffix(".orbit-path"))
+                .is_some_and(|content| Path::new(content).is_file())
+        })
         .map(|p| {
-            let orig = std::fs::read_to_string(p.with_extension("orbit-path"))
+            let orig = std::fs::read_to_string(sidecar(&p))
                 .ok()
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from);
@@ -210,6 +246,31 @@ mod tests {
             .max_by_key(|(p, _)| std::fs::metadata(p).and_then(|m| m.modified()).ok())
             .unwrap();
         let _ = std::fs::remove_file(&newest.0);
-        let _ = std::fs::remove_file(newest.0.with_extension("orbit-path"));
+        let _ = std::fs::remove_file(sidecar(&newest.0));
+    }
+
+    #[test]
+    fn buffer_named_like_a_sidecar_keeps_its_text() {
+        let dir = std::env::temp_dir().join(format!("orbit-rec-side-{}", std::process::id()));
+        let mut ed = orbit_core::testing::editor("#[a|]#");
+        ed.buffer_mut().path = Some(PathBuf::from("/x/notes.orbit-path"));
+        ed.insert_text("unsaved");
+        assert_eq!(write_recovery(&ed, &dir).unwrap(), 1);
+        let items = list(&dir);
+        assert_eq!(items.len(), 1);
+        assert_eq!(std::fs::read_to_string(&items[0].0).unwrap(), "unsaveda");
+        assert_eq!(
+            items[0].1.as_deref(),
+            Some(Path::new("/x/notes.orbit-path"))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&items[0].0).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        clear(&dir).unwrap();
     }
 }

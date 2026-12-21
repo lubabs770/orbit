@@ -558,6 +558,7 @@ version = "0.1.0"
 dependencies = [
  "ignore",
  "interprocess",
+ "libc",
  "nucleo-matcher",
  "orbit-core",
  "orbit-lua",
@@ -566,6 +567,7 @@ dependencies = [
  "serde_json",
  "unicode-segmentation",
  "unicode-width",
+ "widestring",
 ]
 
 [[package]]

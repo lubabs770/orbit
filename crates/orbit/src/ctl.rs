@@ -45,7 +45,11 @@ pub fn main(args: &[String]) -> i32 {
     }
     let endpoint = socket
         .or_else(|| std::env::var("ORBIT_SOCKET").ok().filter(|s| !s.is_empty()))
-        .or_else(|| std::fs::read_to_string(socket_dir().join("latest")).ok());
+        .or_else(|| {
+            // only trust `latest` inside a folder that is ours alone
+            crate::private_dir(&socket_dir(), false).ok()?;
+            std::fs::read_to_string(socket_dir().join("latest")).ok()
+        });
     let Some(endpoint) = endpoint else {
         eprintln!("no running orbit found (set ORBIT_SOCKET or pass --socket)");
         return 1;

@@ -32,10 +32,10 @@ pub fn atomic_write(path: &Path, text: &Rope) -> std::io::Result<()> {
         for chunk in text.chunks() {
             f.write_all(chunk.as_bytes())?;
         }
-        f.sync_all()?;
         if let Ok(meta) = std::fs::metadata(path) {
-            std::fs::set_permissions(&tmp, meta.permissions())?;
+            f.set_permissions(meta.permissions())?;
         }
+        f.sync_all()?;
         std::fs::rename(&tmp, path)
     })();
     if result.is_err() {
