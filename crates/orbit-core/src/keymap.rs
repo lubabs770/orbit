@@ -5,8 +5,6 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::editor::Mode;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub enum KeyCode {
     Char(char),
@@ -41,11 +39,17 @@ pub struct Key {
 
 impl Key {
     pub fn char(c: char) -> Self {
-        Key { code: KeyCode::Char(c), mods: Mods::default() }
+        Key {
+            code: KeyCode::Char(c),
+            mods: Mods::default(),
+        }
     }
 
     pub fn code(code: KeyCode) -> Self {
-        Key { code, mods: Mods::default() }
+        Key {
+            code,
+            mods: Mods::default(),
+        }
     }
 
     /// Parses notation like `gg`, `<space>f`, `<C-n>`, `<A-s>`, `<esc>`.
@@ -173,12 +177,12 @@ pub enum Lookup {
 
 #[derive(Debug, Default, Clone)]
 pub struct Keymaps {
-    modes: HashMap<Mode, Node>,
+    modes: HashMap<String, Node>,
 }
 
 impl Keymaps {
-    pub fn set(&mut self, mode: Mode, keys: &[Key], command: &str) {
-        let mut node = self.modes.entry(mode).or_default();
+    pub fn set(&mut self, mode: &str, keys: &[Key], command: &str) {
+        let mut node = self.modes.entry(mode.to_string()).or_default();
         for k in keys {
             node = node.children.entry(*k).or_default();
         }
@@ -186,8 +190,8 @@ impl Keymaps {
     }
 
     /// Names a prefix group (shown by which-key), e.g. `<space>w` → "window".
-    pub fn group(&mut self, mode: Mode, prefix: &[Key], label: &str) {
-        let mut node = self.modes.entry(mode).or_default();
+    pub fn group(&mut self, mode: &str, prefix: &[Key], label: &str) {
+        let mut node = self.modes.entry(mode.to_string()).or_default();
         for k in prefix {
             node = node.children.entry(*k).or_default();
         }
@@ -195,8 +199,8 @@ impl Keymaps {
     }
 
     /// `describe` turns a command name into its description.
-    pub fn lookup(&self, mode: Mode, keys: &[Key], describe: impl Fn(&str) -> String) -> Lookup {
-        let Some(mut node) = self.modes.get(&mode) else {
+    pub fn lookup(&self, mode: &str, keys: &[Key], describe: impl Fn(&str) -> String) -> Lookup {
+        let Some(mut node) = self.modes.get(mode) else {
             return Lookup::None;
         };
         for k in keys {
@@ -227,10 +231,10 @@ impl Keymaps {
     }
 
     /// Every binding as (mode, key notation, command).
-    pub fn bindings(&self) -> Vec<(Mode, String, String)> {
-        fn walk(n: &Node, prefix: String, mode: Mode, out: &mut Vec<(Mode, String, String)>) {
+    pub fn bindings(&self) -> Vec<(String, String, String)> {
+        fn walk(n: &Node, prefix: String, mode: &str, out: &mut Vec<(String, String, String)>) {
             if let Some(c) = &n.command {
-                out.push((mode, prefix.clone(), c.clone()));
+                out.push((mode.to_string(), prefix.clone(), c.clone()));
             }
             for (k, child) in &n.children {
                 walk(child, format!("{prefix}{k}"), mode, out);
@@ -238,7 +242,7 @@ impl Keymaps {
         }
         let mut out = Vec::new();
         for (mode, node) in &self.modes {
-            walk(node, String::new(), *mode, &mut out);
+            walk(node, String::new(), mode, &mut out);
         }
         out.sort();
         out
@@ -265,18 +269,21 @@ mod tests {
     #[test]
     fn trie_lookup() {
         let mut km = Keymaps::default();
-        km.set(Mode::Normal, &Key::parse_seq("gg").unwrap(), "goto.file.start");
-        km.set(Mode::Normal, &Key::parse_seq("ge").unwrap(), "goto.file.end");
-        km.group(Mode::Normal, &Key::parse_seq("g").unwrap(), "goto");
+        km.set("normal", &Key::parse_seq("gg").unwrap(), "goto.file.start");
+        km.set("normal", &Key::parse_seq("ge").unwrap(), "goto.file.end");
+        km.group("normal", &Key::parse_seq("g").unwrap(), "goto");
         let d = |c: &str| c.to_string();
         assert_eq!(
-            km.lookup(Mode::Normal, &Key::parse_seq("gg").unwrap(), d),
+            km.lookup("normal", &Key::parse_seq("gg").unwrap(), d),
             Lookup::Matched("goto.file.start".into())
         );
-        match km.lookup(Mode::Normal, &Key::parse_seq("g").unwrap(), d) {
+        match km.lookup("normal", &Key::parse_seq("g").unwrap(), d) {
             Lookup::Prefix(items) => assert_eq!(items.len(), 2),
             other => panic!("{other:?}"),
         }
-        assert_eq!(km.lookup(Mode::Normal, &Key::parse_seq("q").unwrap(), d), Lookup::None);
+        assert_eq!(
+            km.lookup("normal", &Key::parse_seq("q").unwrap(), d),
+            Lookup::None
+        );
     }
 }

@@ -1,5 +1,8 @@
 //! Helix-style selections: a non-empty, sorted, merged list of ranges.
 
+use crate::graphemes::{next_grapheme, prev_grapheme};
+use ropey::RopeSlice;
+
 /// A range of char indices. `head` is where the cursor moves; `anchor` stays put.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Range {
@@ -54,6 +57,64 @@ impl Range {
 
     pub fn flip(&self) -> Self {
         Self::new(self.head, self.anchor)
+    }
+
+    /// The char the block cursor sits on.
+    pub fn cursor(&self, text: RopeSlice) -> usize {
+        if self.head > self.anchor {
+            prev_grapheme(text, self.head)
+        } else {
+            self.head
+        }
+    }
+
+    /// Moves the cursor to `pos`; with `extend`, keeps the anchor (Helix
+    /// block-cursor semantics), otherwise collapses to one grapheme at `pos`.
+    pub fn put_cursor(&self, text: RopeSlice, pos: usize, extend: bool) -> Self {
+        if !extend {
+            return Range::new(pos, next_grapheme(text, pos));
+        }
+        let anchor = if self.head >= self.anchor && pos < self.anchor {
+            next_grapheme(text, self.anchor)
+        } else if self.head < self.anchor && pos >= self.anchor {
+            prev_grapheme(text, self.anchor)
+        } else {
+            self.anchor
+        };
+        if anchor <= pos {
+            Range::new(anchor, next_grapheme(text, pos))
+        } else {
+            Range::new(anchor, pos)
+        }
+    }
+
+    /// Snapped to grapheme boundaries and at least one grapheme wide. A
+    /// cursor at the very end stays a bare point when `allow_eof_point`
+    /// (insert mode), otherwise it covers the last grapheme.
+    pub fn ensure_invariants(&self, text: RopeSlice, allow_eof_point: bool) -> Self {
+        let len = text.len_chars();
+        let snap = |p: usize| {
+            let p = p.min(len);
+            let b = prev_grapheme(text, next_grapheme(text, p));
+            if b == p || p == len {
+                p
+            } else {
+                b
+            }
+        };
+        let (anchor, head) = (snap(self.anchor), snap(self.head));
+        if anchor == head {
+            if head >= len {
+                if allow_eof_point {
+                    return Range::point(len);
+                }
+                // At EOF: cover the last grapheme if there is one.
+                let start = prev_grapheme(text, len);
+                return Range::new(start, len);
+            }
+            return Range::new(head, next_grapheme(text, head));
+        }
+        Range::new(anchor, head)
     }
 }
 
@@ -113,6 +174,10 @@ impl Selection {
 
     pub fn transform(&self, mut f: impl FnMut(Range) -> Range) -> Self {
         Self::new(self.ranges.iter().map(|r| f(*r)).collect(), self.primary)
+    }
+
+    pub fn ensure_invariants(&self, text: RopeSlice, allow_eof_point: bool) -> Self {
+        self.transform(|r| r.ensure_invariants(text, allow_eof_point))
     }
 
     /// Keeps only the primary range.

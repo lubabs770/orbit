@@ -38,7 +38,12 @@ pub struct FloatRect {
 
 impl FloatRect {
     pub fn centered(w_pct: u16, h_pct: u16) -> Self {
-        FloatRect { x_pct: (100 - w_pct) / 2, y_pct: (100 - h_pct) / 2, w_pct, h_pct }
+        FloatRect {
+            x_pct: (100 - w_pct) / 2,
+            y_pct: (100 - h_pct) / 2,
+            w_pct,
+            h_pct,
+        }
     }
 
     fn resolve(&self, area: Rect) -> Rect {
@@ -74,7 +79,10 @@ pub struct Placed {
 
 impl Layout {
     pub fn new(view: ViewId) -> Self {
-        Layout { root: Node::Leaf(view), floats: Vec::new() }
+        Layout {
+            root: Node::Leaf(view),
+            floats: Vec::new(),
+        }
     }
 
     /// Splits the leaf holding `target` (anywhere, floats included), putting
@@ -93,7 +101,11 @@ impl Layout {
         for i in (0..self.floats.len()).rev() {
             if self.floats[i].layout.contains(view) {
                 if !self.floats[i].layout.close(view) {
-                    self.floats.remove(i);
+                    // Last view of this float: drop it, keep its nested floats.
+                    let f = self.floats.remove(i);
+                    for (k, nested) in f.layout.floats.into_iter().enumerate() {
+                        self.floats.insert(i + k, nested);
+                    }
                 }
                 return true;
             }
@@ -114,7 +126,10 @@ impl Layout {
                 return;
             }
         }
-        self.floats.push(Float { rect, layout: Box::new(Layout::new(view)) });
+        self.floats.push(Float {
+            rect,
+            layout: Box::new(Layout::new(view)),
+        });
     }
 
     pub fn contains(&self, view: ViewId) -> bool {
@@ -168,7 +183,10 @@ fn collect(n: &Node, out: &mut Vec<ViewId>) {
 fn split_node(n: &mut Node, target: ViewId, new_view: ViewId, dir: Dir) -> bool {
     match n {
         Node::Leaf(v) if *v == target => {
-            *n = Node::Split { dir, children: vec![Node::Leaf(target), Node::Leaf(new_view)] };
+            *n = Node::Split {
+                dir,
+                children: vec![Node::Leaf(target), Node::Leaf(new_view)],
+            };
             true
         }
         Node::Leaf(_) => false,
@@ -201,7 +219,11 @@ fn remove_node(n: &mut Node, view: ViewId) {
 
 fn place(n: &Node, area: Rect, floating: bool, out: &mut Vec<Placed>) {
     match n {
-        Node::Leaf(v) => out.push(Placed { view: *v, rect: area, floating }),
+        Node::Leaf(v) => out.push(Placed {
+            view: *v,
+            rect: area,
+            floating,
+        }),
         Node::Split { dir, children } => {
             let count = children.len() as u16;
             let total = match dir {
@@ -211,16 +233,29 @@ fn place(n: &Node, area: Rect, floating: bool, out: &mut Vec<Placed>) {
             let mut offset = 0;
             for (i, c) in children.iter().enumerate() {
                 let i = i as u16;
-                let size = if i + 1 == count { total - offset } else { total / count };
+                let size = if i + 1 == count {
+                    total - offset
+                } else {
+                    total / count
+                };
                 let rect = match dir {
                     // one column for the separator between side-by-side views
                     Dir::Vertical => Rect {
                         x: area.x + offset,
                         y: area.y,
-                        w: if i + 1 == count { size } else { size.saturating_sub(1) },
+                        w: if i + 1 == count {
+                            size
+                        } else {
+                            size.saturating_sub(1)
+                        },
                         h: area.h,
                     },
-                    Dir::Horizontal => Rect { x: area.x, y: area.y + offset, w: area.w, h: size },
+                    Dir::Horizontal => Rect {
+                        x: area.x,
+                        y: area.y + offset,
+                        w: area.w,
+                        h: size,
+                    },
                 };
                 place(c, rect, floating, out);
                 offset += size;
@@ -233,7 +268,12 @@ fn place(n: &Node, area: Rect, floating: bool, out: &mut Vec<Placed>) {
 mod tests {
     use super::*;
 
-    const AREA: Rect = Rect { x: 0, y: 0, w: 80, h: 20 };
+    const AREA: Rect = Rect {
+        x: 0,
+        y: 0,
+        w: 80,
+        h: 20,
+    };
 
     #[test]
     fn split_then_compute() {
@@ -242,9 +282,33 @@ mod tests {
         assert!(l.split(2, 3, Dir::Horizontal));
         let p = l.compute(AREA);
         assert_eq!(p.len(), 3);
-        assert_eq!(p[0].rect, Rect { x: 0, y: 0, w: 39, h: 20 });
-        assert_eq!(p[1].rect, Rect { x: 40, y: 0, w: 40, h: 10 });
-        assert_eq!(p[2].rect, Rect { x: 40, y: 10, w: 40, h: 10 });
+        assert_eq!(
+            p[0].rect,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 39,
+                h: 20
+            }
+        );
+        assert_eq!(
+            p[1].rect,
+            Rect {
+                x: 40,
+                y: 0,
+                w: 40,
+                h: 10
+            }
+        );
+        assert_eq!(
+            p[2].rect,
+            Rect {
+                x: 40,
+                y: 10,
+                w: 40,
+                h: 10
+            }
+        );
         assert!(l.close(3));
         assert!(l.close(2));
         assert!(!l.close(1), "last tiled view can't close");
@@ -260,9 +324,24 @@ mod tests {
         let p = l.compute(AREA);
         let views: Vec<_> = p.iter().map(|x| (x.view, x.floating)).collect();
         assert_eq!(views, vec![(1, false), (2, true), (3, true), (4, true)]);
-        assert_eq!(p[1].rect, Rect { x: 20, y: 5, w: 40, h: 10 });
-        assert_eq!(p[2].rect.x, 30, "nested float is centred inside its parent float");
+        assert_eq!(
+            p[1].rect,
+            Rect {
+                x: 20,
+                y: 5,
+                w: 40,
+                h: 10
+            }
+        );
+        assert_eq!(
+            p[2].rect.x, 30,
+            "nested float is centred inside its parent float"
+        );
         assert!(l.close(2));
-        assert_eq!(l.views(), vec![1, 3, 4], "closing outer float view keeps nested float");
+        assert_eq!(
+            l.views(),
+            vec![1, 3, 4],
+            "closing outer float view keeps nested float"
+        );
     }
 }

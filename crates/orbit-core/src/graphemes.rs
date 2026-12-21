@@ -16,7 +16,11 @@ pub fn next_grapheme(text: RopeSlice, idx: usize) -> usize {
     }
     let end = (idx + WINDOW).min(len);
     let s = text.slice(idx..end).to_string();
-    let first = s.graphemes(true).next().map(|g| g.chars().count()).unwrap_or(1);
+    let first = s
+        .graphemes(true)
+        .next()
+        .map(|g| g.chars().count())
+        .unwrap_or(1);
     idx + first
 }
 
@@ -28,7 +32,11 @@ pub fn prev_grapheme(text: RopeSlice, idx: usize) -> usize {
     let idx = idx.min(text.len_chars());
     let start = idx.saturating_sub(WINDOW);
     let s = text.slice(start..idx).to_string();
-    let last = s.graphemes(true).next_back().map(|g| g.chars().count()).unwrap_or(1);
+    let last = s
+        .graphemes(true)
+        .next_back()
+        .map(|g| g.chars().count())
+        .unwrap_or(1);
     idx - last
 }
 
@@ -41,7 +49,10 @@ pub fn grapheme_width(g: &str) -> usize {
 }
 
 pub fn is_line_ending(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{0B}' | '\u{0C}' | '\u{85}')
+    matches!(
+        c,
+        '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{0B}' | '\u{0C}' | '\u{85}'
+    )
 }
 
 #[cfg(test)]

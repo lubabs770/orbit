@@ -1,0 +1,890 @@
+//! Editor state: buffers, views, modes, key dispatch and the command registry.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+use ropey::Rope;
+use serde::Serialize;
+
+use crate::history::History;
+use crate::keymap::{Key, KeyCode, Keymaps, Lookup};
+use crate::layout::{Layout, Rect, ViewId};
+use crate::selection::{Range, Selection};
+use crate::transaction::{Assoc, ChangeSet, Transaction};
+
+pub type BufferId = u32;
+pub type Args = Vec<String>;
+pub type NativeFn = fn(&mut Editor, &Args) -> Result<(), String>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub enum Mode {
+    Normal,
+    Insert,
+    Select,
+    Custom(String),
+}
+
+impl Mode {
+    pub fn name(&self) -> &str {
+        match self {
+            Mode::Normal => "normal",
+            Mode::Insert => "insert",
+            Mode::Select => "select",
+            Mode::Custom(s) => s,
+        }
+    }
+
+    pub fn from_name(s: &str) -> Mode {
+        match s {
+            "normal" => Mode::Normal,
+            "insert" => Mode::Insert,
+            "select" => Mode::Select,
+            other => Mode::Custom(other.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Buffer {
+    pub id: BufferId,
+    pub text: Rope,
+    pub path: Option<PathBuf>,
+    pub history: History,
+    pub modified: bool,
+    pub syntax: Option<crate::syntax::Syntax>,
+}
+
+impl Buffer {
+    pub fn name(&self) -> String {
+        match &self.path {
+            Some(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string()),
+            None => "[scratch]".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct View {
+    pub id: ViewId,
+    pub buffer: BufferId,
+    pub selection: Selection,
+    /// First visible line and column.
+    pub scroll: (usize, usize),
+}
+
+#[derive(Debug, Clone)]
+pub enum Handler {
+    Native(NativeFn),
+    /// A Lua function, identified by orbit-lua.
+    Script(i64),
+    /// Implemented by the host application (orbit crate).
+    Host(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandEntry {
+    pub name: String,
+    pub desc: String,
+    pub handler: Handler,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommandRegistry {
+    map: BTreeMap<String, CommandEntry>,
+}
+
+impl CommandRegistry {
+    /// Adds or replaces a command; returns the handler it replaced.
+    pub fn define(&mut self, name: &str, desc: &str, handler: Handler) -> Option<Handler> {
+        self.map
+            .insert(
+                name.to_string(),
+                CommandEntry {
+                    name: name.to_string(),
+                    desc: desc.to_string(),
+                    handler,
+                },
+            )
+            .map(|e| e.handler)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&CommandEntry> {
+        self.map.get(name)
+    }
+
+    pub fn list(&self) -> Vec<(String, String)> {
+        self.map
+            .values()
+            .map(|e| (e.name.clone(), e.desc.clone()))
+            .collect()
+    }
+
+    pub fn describe(&self, name: &str) -> String {
+        self.map
+            .get(name)
+            .map(|e| {
+                if e.desc.is_empty() {
+                    e.name.clone()
+                } else {
+                    e.desc.clone()
+                }
+            })
+            .unwrap_or_else(|| name.to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptKind {
+    Command,
+    /// Runs `command` with the input as its only argument.
+    Input {
+        command: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub label: String,
+    pub input: String,
+}
+
+/// What the caller should do after a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dispatch {
+    Run {
+        name: String,
+        args: Args,
+        count: Option<usize>,
+    },
+    Pending,
+    Handled,
+    Ignored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "event", rename_all = "kebab-case")]
+pub enum EditorEvent {
+    BufferChanged { buffer: BufferId },
+    ModeChanged { mode: String },
+    BufferOpened { buffer: BufferId },
+    BufferSaved { buffer: BufferId },
+}
+
+impl EditorEvent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            EditorEvent::BufferChanged { .. } => "buffer-changed",
+            EditorEvent::ModeChanged { .. } => "mode-changed",
+            EditorEvent::BufferOpened { .. } => "buffer-opened",
+            EditorEvent::BufferSaved { .. } => "buffer-saved",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Level {
+    Info,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Message {
+    pub level: Level,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum LineNumbers {
+    Absolute,
+    Relative,
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum PickerBackend {
+    Nucleo,
+    Fzf,
+    /// Registered from Lua.
+    Custom(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Options {
+    pub theme: String,
+    /// `None` = the theme decides; `Some("terminal")` or a colour overrides.
+    pub theme_background: Option<String>,
+    pub which_key: bool,
+    pub which_key_delay_ms: u64,
+    pub line_numbers: LineNumbers,
+    pub soft_wrap: bool,
+    pub buffer_tabs: bool,
+    pub picker_backend: PickerBackend,
+    pub cursor_trail: bool,
+    pub cursor_trail_len: u8,
+    pub cursor_trail_ms: u64,
+    pub mouse: bool,
+    pub tab_width: u8,
+    pub scrolloff: u16,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            theme: "terminal".into(),
+            theme_background: None,
+            which_key: true,
+            which_key_delay_ms: 400,
+            line_numbers: LineNumbers::Absolute,
+            soft_wrap: false,
+            buffer_tabs: false,
+            picker_backend: PickerBackend::Nucleo,
+            cursor_trail: true,
+            cursor_trail_len: 8,
+            cursor_trail_ms: 150,
+            mouse: true,
+            tab_width: 4,
+            scrolloff: 3,
+        }
+    }
+}
+
+pub struct Editor {
+    pub buffers: BTreeMap<BufferId, Buffer>,
+    pub views: BTreeMap<ViewId, View>,
+    pub layout: Layout,
+    pub focus: ViewId,
+    pub mode: Mode,
+    pub registers: HashMap<char, Vec<String>>,
+    pub commands: CommandRegistry,
+    pub keymaps: Keymaps,
+    pub pending_keys: Vec<Key>,
+    pub count: Option<usize>,
+    /// A command waiting for the next typed character (`r`, `f`, `t`…).
+    pub await_char: Option<String>,
+    pub prompt: Option<Prompt>,
+    pub events: Vec<EditorEvent>,
+    pub messages: Vec<Message>,
+    pub options: Options,
+    pub theme: crate::theme::Theme,
+    pub should_quit: bool,
+    /// Last regex used by `select.regex`, for `n`.
+    pub last_search: Option<String>,
+    /// Insert mode was entered by append (`a`); leaving it shrinks back.
+    pub insert_append: bool,
+    group_depth: usize,
+    next_id: u32,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Editor {
+    /// An editor with one scratch buffer and view, and the native commands.
+    pub fn new() -> Self {
+        let mut ed = Editor {
+            buffers: BTreeMap::new(),
+            views: BTreeMap::new(),
+            layout: Layout::new(0),
+            focus: 0,
+            mode: Mode::Normal,
+            registers: HashMap::new(),
+            commands: CommandRegistry::default(),
+            keymaps: Keymaps::default(),
+            pending_keys: Vec::new(),
+            count: None,
+            await_char: None,
+            prompt: None,
+            events: Vec::new(),
+            messages: Vec::new(),
+            options: Options::default(),
+            theme: crate::theme::Theme::terminal(None),
+            should_quit: false,
+            last_search: None,
+            insert_append: false,
+            group_depth: 0,
+            next_id: 1,
+        };
+        let buf = ed.new_buffer(Rope::new(), None);
+        let view = ed.new_view(buf);
+        ed.layout = Layout::new(view);
+        ed.focus = view;
+        crate::commands::register(&mut ed);
+        ed
+    }
+
+    fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn new_buffer(&mut self, text: Rope, path: Option<PathBuf>) -> BufferId {
+        let id = self.alloc_id();
+        let syntax = path
+            .as_deref()
+            .and_then(|p| crate::syntax::LanguageId::detect(p, &text))
+            .and_then(|lang| crate::syntax::Syntax::new(lang, &text));
+        let mut history = History::default();
+        for _ in 0..self.group_depth {
+            history.begin_group();
+        }
+        self.buffers.insert(
+            id,
+            Buffer {
+                id,
+                text,
+                path,
+                history,
+                modified: false,
+                syntax,
+            },
+        );
+        self.events.push(EditorEvent::BufferOpened { buffer: id });
+        id
+    }
+
+    pub fn new_view(&mut self, buffer: BufferId) -> ViewId {
+        let id = self.alloc_id();
+        let selection = self
+            .views
+            .values()
+            .find(|v| v.buffer == buffer)
+            .map(|v| v.selection.clone())
+            .unwrap_or_else(|| Selection::single(0, 0));
+        self.views.insert(
+            id,
+            View {
+                id,
+                buffer,
+                selection,
+                scroll: (0, 0),
+            },
+        );
+        id
+    }
+
+    /// Opens `path` (or switches to it if already open) in the focused view.
+    pub fn open(&mut self, path: &Path) -> std::io::Result<BufferId> {
+        let path = absolutize(path);
+        if let Some(b) = self
+            .buffers
+            .values()
+            .find(|b| b.path.as_deref() == Some(&path))
+        {
+            let id = b.id;
+            self.show_buffer(id);
+            return Ok(id);
+        }
+        let text = match std::fs::File::open(&path) {
+            Ok(f) => Rope::from_reader(std::io::BufReader::new(f))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Rope::new(),
+            Err(e) => return Err(e),
+        };
+        let id = self.new_buffer(text, Some(path));
+        // Replace an untouched scratch buffer instead of piling them up.
+        let old = self.view().buffer;
+        self.show_buffer(id);
+        let unused = self
+            .buffers
+            .get(&old)
+            .is_some_and(|b| b.path.is_none() && !b.modified && b.text.len_chars() == 0)
+            && !self.views.values().any(|v| v.buffer == old);
+        if unused {
+            self.buffers.remove(&old);
+        }
+        Ok(id)
+    }
+
+    /// Shows `buffer` in the focused view.
+    pub fn show_buffer(&mut self, buffer: BufferId) {
+        let sel = self
+            .views
+            .values()
+            .find(|v| v.buffer == buffer && v.id != self.focus)
+            .map(|v| v.selection.clone())
+            .unwrap_or_else(|| Selection::single(0, 0));
+        let view = self.view_mut();
+        view.buffer = buffer;
+        view.selection = sel;
+        view.scroll = (0, 0);
+        self.finish_command();
+    }
+
+    pub fn view(&self) -> &View {
+        &self.views[&self.focus]
+    }
+
+    pub fn view_mut(&mut self) -> &mut View {
+        self.views
+            .get_mut(&self.focus)
+            .expect("focused view exists")
+    }
+
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffers[&self.view().buffer]
+    }
+
+    pub fn buffer_mut(&mut self) -> &mut Buffer {
+        let id = self.view().buffer;
+        self.buffers.get_mut(&id).expect("view's buffer exists")
+    }
+
+    pub fn text(&self) -> &Rope {
+        &self.buffer().text
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.view().selection
+    }
+
+    pub fn set_selection(&mut self, sel: Selection) {
+        self.view_mut().selection = sel;
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode == mode {
+            return;
+        }
+        if mode == Mode::Insert {
+            self.begin_group();
+        } else if self.mode == Mode::Insert {
+            self.end_group();
+        }
+        self.mode = mode;
+        self.events.push(EditorEvent::ModeChanged {
+            mode: self.mode.name().to_string(),
+        });
+    }
+
+    /// Applies a transaction to the focused view's buffer.
+    pub fn apply(&mut self, txn: Transaction) {
+        let v = self.focus;
+        self.apply_to(v, txn);
+    }
+
+    /// Applies a transaction to `view`'s buffer, mapping every view on it.
+    pub fn apply_to(&mut self, view: ViewId, txn: Transaction) {
+        self.apply_inner(view, txn, true);
+    }
+
+    fn apply_inner(&mut self, view: ViewId, txn: Transaction, record: bool) {
+        let buf_id = self.views[&view].buffer;
+        let before = self.views[&view].selection.clone();
+        let changed = !txn.changes.is_empty();
+        let buf = self.buffers.get_mut(&buf_id).expect("buffer exists");
+        if changed {
+            let spans = txn.changes.edits(&buf.text);
+            let inverse = txn.changes.invert(&buf.text);
+            txn.changes.apply(&mut buf.text);
+            if let Some(syn) = &mut buf.syntax {
+                syn.update(&buf.text, &spans);
+            }
+            buf.modified = true;
+            for v in self.views.values_mut().filter(|v| v.buffer == buf_id) {
+                v.selection = v.selection.map(&txn.changes);
+            }
+            if let Some(sel) = txn.selection {
+                self.views.get_mut(&view).unwrap().selection = sel;
+            }
+            if record {
+                let after = self.views[&view].selection.clone();
+                self.buffers.get_mut(&buf_id).unwrap().history.record(
+                    txn.changes,
+                    inverse,
+                    before,
+                    after,
+                );
+            }
+            self.events
+                .push(EditorEvent::BufferChanged { buffer: buf_id });
+        } else if let Some(sel) = txn.selection {
+            self.views.get_mut(&view).unwrap().selection = sel;
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(txn) = self.buffer_mut().history.undo() else {
+            self.info("already at oldest change");
+            return false;
+        };
+        let v = self.focus;
+        self.apply_inner(v, txn, false);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(txn) = self.buffer_mut().history.redo() else {
+            self.info("already at newest change");
+            return false;
+        };
+        let v = self.focus;
+        self.apply_inner(v, txn, false);
+        true
+    }
+
+    /// Opens an undo group across all buffers (nests).
+    pub fn begin_group(&mut self) {
+        self.group_depth += 1;
+        if self.group_depth == 1 {
+            self.buffers
+                .values_mut()
+                .for_each(|b| b.history.begin_group());
+        }
+    }
+
+    pub fn end_group(&mut self) {
+        if self.group_depth == 0 {
+            return;
+        }
+        self.group_depth -= 1;
+        if self.group_depth == 0 {
+            self.buffers
+                .values_mut()
+                .for_each(|b| b.history.end_group());
+        }
+    }
+
+    /// Restores selection invariants on every view; call after each command.
+    pub fn finish_command(&mut self) {
+        let insert = self.mode == Mode::Insert;
+        for v in self.views.values_mut() {
+            if let Some(b) = self.buffers.get(&v.buffer) {
+                v.selection = v.selection.ensure_invariants(b.text.slice(..), insert);
+            }
+        }
+        self.count = None;
+    }
+
+    pub fn take_count(&mut self) -> usize {
+        self.count.take().unwrap_or(1).max(1)
+    }
+
+    pub fn info(&mut self, text: impl Into<String>) {
+        self.messages.push(Message {
+            level: Level::Info,
+            text: text.into(),
+        });
+    }
+
+    pub fn error(&mut self, text: impl Into<String>) {
+        self.messages.push(Message {
+            level: Level::Error,
+            text: text.into(),
+        });
+    }
+
+    pub fn last_message(&self) -> Option<&Message> {
+        self.messages.last()
+    }
+
+    /// Runs a native command (inside an undo group) and restores invariants.
+    pub fn run_native(&mut self, name: &str, args: &Args) -> Result<(), String> {
+        let handler = match self.commands.get(name) {
+            Some(e) => e.handler.clone(),
+            None => return Err(format!("unknown command: {name}")),
+        };
+        let Handler::Native(f) = handler else {
+            return Err(format!("{name} is not a native command"));
+        };
+        self.begin_group();
+        let r = f(self, args);
+        self.end_group();
+        self.finish_command();
+        r
+    }
+
+    /// Translates a key into an action; doesn't run commands itself.
+    pub fn handle_key(&mut self, key: Key) -> Dispatch {
+        if let Some(cmd) = self.await_char.take() {
+            return match key.code {
+                KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt => Dispatch::Run {
+                    name: cmd,
+                    args: vec![c.to_string()],
+                    count: self.count,
+                },
+                KeyCode::Enter => Dispatch::Run {
+                    name: cmd,
+                    args: vec!["\n".into()],
+                    count: self.count,
+                },
+                KeyCode::Tab => Dispatch::Run {
+                    name: cmd,
+                    args: vec!["\t".into()],
+                    count: self.count,
+                },
+                _ => {
+                    self.count = None;
+                    Dispatch::Handled
+                }
+            };
+        }
+        if self.prompt.is_some() {
+            return self.prompt_key(key);
+        }
+        if self.mode == Mode::Insert && self.pending_keys.is_empty() {
+            let describe = |c: &str| c.to_string();
+            match self.keymaps.lookup("insert", &[key], describe) {
+                Lookup::Matched(name) => {
+                    return Dispatch::Run {
+                        name,
+                        args: vec![],
+                        count: None,
+                    }
+                }
+                Lookup::Prefix(_) => {
+                    self.pending_keys.push(key);
+                    return Dispatch::Pending;
+                }
+                Lookup::None => {}
+            }
+            if let KeyCode::Char(c) = key.code {
+                if !key.mods.ctrl && !key.mods.alt {
+                    self.insert_text(&c.to_string());
+                    return Dispatch::Handled;
+                }
+            }
+            return Dispatch::Ignored;
+        }
+        if self.pending_keys.is_empty()
+            && !key.mods.ctrl
+            && !key.mods.alt
+            && self.mode != Mode::Insert
+        {
+            if let KeyCode::Char(c @ '0'..='9') = key.code {
+                if c != '0' || self.count.is_some() {
+                    let d = c.to_digit(10).unwrap() as usize;
+                    self.count = Some(self.count.unwrap_or(0).saturating_mul(10).saturating_add(d));
+                    return Dispatch::Pending;
+                }
+            }
+        }
+        self.pending_keys.push(key);
+        let mode = self.mode.name().to_string();
+        let commands = &self.commands;
+        let found = self
+            .keymaps
+            .lookup(&mode, &self.pending_keys, |c| commands.describe(c));
+        match found {
+            Lookup::Matched(name) => {
+                self.pending_keys.clear();
+                Dispatch::Run {
+                    name,
+                    args: vec![],
+                    count: self.count,
+                }
+            }
+            Lookup::Prefix(_) => Dispatch::Pending,
+            Lookup::None => {
+                self.pending_keys.clear();
+                self.count = None;
+                Dispatch::Ignored
+            }
+        }
+    }
+
+    /// The which-key choices for the keys typed so far, if any.
+    pub fn pending_choices(&self) -> Option<Vec<(Key, String)>> {
+        if self.pending_keys.is_empty() {
+            return None;
+        }
+        let commands = &self.commands;
+        match self
+            .keymaps
+            .lookup(self.mode.name(), &self.pending_keys, |c| {
+                commands.describe(c)
+            }) {
+            Lookup::Prefix(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn open_prompt(&mut self, kind: PromptKind, label: &str) {
+        self.prompt = Some(Prompt {
+            kind,
+            label: label.to_string(),
+            input: String::new(),
+        });
+    }
+
+    fn prompt_key(&mut self, key: Key) -> Dispatch {
+        let prompt = self.prompt.as_mut().expect("prompt open");
+        match key.code {
+            KeyCode::Esc => self.prompt = None,
+            KeyCode::Backspace => {
+                if prompt.input.pop().is_none() {
+                    self.prompt = None;
+                }
+            }
+            KeyCode::Enter => {
+                let p = self.prompt.take().unwrap();
+                return match p.kind {
+                    PromptKind::Input { command } => Dispatch::Run {
+                        name: command,
+                        args: vec![p.input],
+                        count: None,
+                    },
+                    PromptKind::Command => match self.parse_ex(&p.input) {
+                        Ok((name, args)) => Dispatch::Run {
+                            name,
+                            args,
+                            count: None,
+                        },
+                        Err(e) => {
+                            if !e.is_empty() {
+                                self.error(e);
+                            }
+                            Dispatch::Handled
+                        }
+                    },
+                };
+            }
+            KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt => prompt.input.push(c),
+            _ => return Dispatch::Ignored,
+        }
+        Dispatch::Handled
+    }
+
+    /// Maps `:` input to a command name and arguments.
+    pub fn parse_ex(&self, input: &str) -> Result<(String, Args), String> {
+        let input = input.trim();
+        if input.is_empty() {
+            return Err(String::new());
+        }
+        let (word, rest) = match input.split_once(char::is_whitespace) {
+            Some((w, r)) => (w, r.trim()),
+            None => (input, ""),
+        };
+        if let Ok(line) = word.parse::<usize>() {
+            return Ok(("goto.line".into(), vec![line.to_string()]));
+        }
+        let whole_rest = |name: &str| {
+            (
+                name.to_string(),
+                if rest.is_empty() {
+                    vec![]
+                } else {
+                    vec![rest.to_string()]
+                },
+            )
+        };
+        let name = match word {
+            "w" | "write" => return Ok(whole_rest("file.save")),
+            "q" | "quit" => "file.quit",
+            "q!" | "quit!" => "file.quit_force",
+            "wq" | "x" => return Ok(whole_rest("file.write_quit")),
+            "e" | "edit" | "o" | "open" => return Ok(whole_rest("file.open")),
+            "theme" => return Ok(whole_rest("theme.set")),
+            "lua" => return Ok(whole_rest("lua.eval")),
+            "source" => return Ok(whole_rest("lua.source")),
+            "vs" | "vsplit" => "window.split_v",
+            "sp" | "split" | "hs" => "window.split_h",
+            "bc" | "bclose" | "buffer-close" => "buffer.close",
+            "bn" | "bnext" => "buffer.next",
+            "bp" | "bprev" => "buffer.prev",
+            "recover" => "recover",
+            "recover-clear" => "recover.clear",
+            other if self.commands.get(other).is_some() => other,
+            other => return Err(format!("unknown command: {other}")),
+        };
+        let args = rest.split_whitespace().map(String::from).collect();
+        Ok((name.to_string(), args))
+    }
+
+    /// Types text at every cursor (insert mode). Text goes in at the block
+    /// cursor, like Helix; everything at or after it moves right.
+    pub fn insert_text(&mut self, text: &str) {
+        let doc = self.text().clone();
+        let slice = doc.slice(..);
+        let sel = self.selection().clone();
+        let mut points: Vec<usize> = sel.iter().map(|r| r.cursor(slice)).collect();
+        points.sort_unstable();
+        points.dedup();
+        let cs = ChangeSet::from_changes(
+            doc.len_chars(),
+            points.iter().map(|p| (*p, *p, Some(text.to_string()))),
+        );
+        let new_sel = sel.transform(|r| {
+            Range::new(
+                cs.map_pos(r.anchor, Assoc::After),
+                cs.map_pos(r.head, Assoc::After),
+            )
+        });
+        self.apply(Transaction {
+            changes: cs,
+            selection: Some(new_sel),
+        });
+        self.finish_command();
+    }
+
+    /// Scrolls the focused view so the primary cursor stays visible.
+    pub fn ensure_cursor_visible(&mut self, view: ViewId, area: Rect) {
+        let Some(v) = self.views.get(&view) else {
+            return;
+        };
+        let text = &self.buffers[&v.buffer].text;
+        let cursor = v.selection.primary().cursor(text.slice(..));
+        let line = text.char_to_line(cursor.min(text.len_chars()));
+        let col = cursor - text.line_to_char(line);
+        let h = area.h as usize;
+        let off = (self.options.scrolloff as usize).min(h.saturating_sub(1) / 2);
+        let v = self.views.get_mut(&view).unwrap();
+        if line < v.scroll.0 + off {
+            v.scroll.0 = line.saturating_sub(off);
+        } else if h > 0 && line + off >= v.scroll.0 + h {
+            v.scroll.0 = line + off + 1 - h;
+        }
+        let w = area.w as usize;
+        if !self.options.soft_wrap && w > 8 {
+            if col < v.scroll.1 {
+                v.scroll.1 = col;
+            } else if col >= v.scroll.1 + w.saturating_sub(8) {
+                v.scroll.1 = col + 8 - w.min(col + 8);
+            }
+        }
+    }
+
+    pub fn drain_events(&mut self) -> Vec<EditorEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Splits the focused view; the new view shows the same buffer.
+    pub fn split(&mut self, dir: crate::layout::Dir) -> ViewId {
+        let buf = self.view().buffer;
+        let new = self.new_view(buf);
+        self.layout.split(self.focus, new, dir);
+        self.focus = new;
+        new
+    }
+
+    /// Closes the focused view (refuses the last tiled one).
+    pub fn close_view(&mut self) -> Result<(), String> {
+        let id = self.focus;
+        if !self.layout.close(id) {
+            return Err("can't close the last window".into());
+        }
+        self.views.remove(&id);
+        self.focus = *self.layout.views().last().expect("a view remains");
+        Ok(())
+    }
+
+    pub fn alloc_view_for(&mut self, buffer: BufferId) -> ViewId {
+        self.new_view(buffer)
+    }
+}
+
+fn absolutize(p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|d| d.join(p))
+            .unwrap_or_else(|_| p.to_path_buf())
+    }
+}
