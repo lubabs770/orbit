@@ -32,6 +32,80 @@ const MARKDOWN_BLOCK_HIGHLIGHTS: &str = r#"
 (pipe_table_header) @markup.heading
 "#;
 
+/// Inline Markdown (emphasis, code spans, links), parsed per `inline` node
+/// of the block tree when highlighting: only visible paragraphs pay.
+const MARKDOWN_INLINE_HIGHLIGHTS: &str = r#"
+(code_span) @markup.raw.inline
+(emphasis) @markup.italic
+(strong_emphasis) @markup.bold
+[(emphasis_delimiter) (code_span_delimiter)] @punctuation.bracket
+(link_text) @markup.link.text
+(image_description) @markup.link.text
+[(link_destination) (uri_autolink)] @markup.link.url
+(link_label) @markup.link.label
+(backslash_escape) @constant.character.escape
+"#;
+
+fn markdown_queries() -> Option<&'static (Query, Query)> {
+    static Q: OnceLock<Option<(Query, Query)>> = OnceLock::new();
+    Q.get_or_init(|| {
+        let block = Query::new(&tree_sitter_md::LANGUAGE.into(), "(inline) @inline").ok()?;
+        let inline = Query::new(
+            &tree_sitter_md::INLINE_LANGUAGE.into(),
+            MARKDOWN_INLINE_HIGHLIGHTS,
+        )
+        .ok()?;
+        Some((block, inline))
+    })
+    .as_ref()
+}
+
+/// Inline highlight spans for the `inline` nodes of a Markdown tree that
+/// intersect `bytes`, in document byte offsets.
+fn markdown_inline(
+    tree: &Tree,
+    rope: &Rope,
+    bytes: ByteRange<usize>,
+) -> Vec<(ByteRange<usize>, &'static str)> {
+    let Some((block_q, inline_q)) = markdown_queries() else {
+        return Vec::new();
+    };
+    let mut parser = Parser::new();
+    if parser
+        .set_language(&tree_sitter_md::INLINE_LANGUAGE.into())
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let names = inline_q.capture_names();
+    let mut out = Vec::new();
+    let mut cursor = QueryCursor::new();
+    cursor.set_byte_range(bytes);
+    let mut matches = cursor.matches(block_q, tree.root_node(), &[] as &[u8]);
+    let mut ranges = Vec::new();
+    while let Some(m) = matches.next() {
+        ranges.extend(m.captures().iter().map(|c| c.node.byte_range()));
+    }
+    for r in ranges {
+        let end = r.end.min(rope.len_bytes());
+        let src = rope.byte_slice(r.start.min(end)..end).to_string();
+        let Some(t) = parser.parse(&src, None) else {
+            continue;
+        };
+        let mut c = QueryCursor::new();
+        let mut caps = c.captures(inline_q, t.root_node(), src.as_bytes());
+        while let Some((m, idx)) = caps.next() {
+            let cap = m.captures()[*idx];
+            let nr = cap.node.byte_range();
+            out.push((
+                nr.start + r.start..nr.end + r.start,
+                names[cap.index as usize],
+            ));
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LanguageId {
     Rust,
@@ -240,7 +314,7 @@ impl Syntax {
         };
         let names = query.capture_names();
         let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(bytes);
+        cursor.set_byte_range(bytes.clone());
         let text = |node: tree_sitter::Node| {
             let r = node.byte_range();
             let end = r.end.min(rope.len_bytes());
@@ -267,7 +341,15 @@ impl Syntax {
             out.retain(|(r, _, _)| *r != range);
             out.push((range, name, m.pattern_index));
         }
-        out.sort_by_key(|(r, _, _)| (r.start, std::cmp::Reverse(r.end)));
+        if self.lang == LanguageId::Markdown {
+            // inline spans sort after block spans at the same range, so they win
+            out.extend(
+                markdown_inline(&self.tree, rope, bytes)
+                    .into_iter()
+                    .map(|(r, n)| (r, n, usize::MAX)),
+            );
+        }
+        out.sort_by_key(|(r, _, p)| (r.start, std::cmp::Reverse(r.end), *p));
         out.into_iter().map(|(r, n, _)| (r, n)).collect()
     }
 }
@@ -304,6 +386,21 @@ mod tests {
         assert!(has("markup.heading", 2), "{hl:?}");
         assert!(has("markup.list", 9), "{hl:?}");
         assert!(has("markup.raw.block", 20), "{hl:?}");
+    }
+
+    #[test]
+    fn markdown_inline_highlighted() {
+        let src = "Some *it* and **bold** and `code` and [link](http://x.y).\n";
+        let text = Rope::from_str(src);
+        let syn = Syntax::new(LanguageId::Markdown, &text).unwrap();
+        let hl = syn.highlights(&text, 0..text.len_bytes());
+        let at = |needle: &str| src.find(needle).unwrap() + 1;
+        let has = |name: &str, at: usize| hl.iter().any(|(r, n)| *n == name && r.contains(&at));
+        assert!(has("markup.italic", at("it*")), "{hl:?}");
+        assert!(has("markup.bold", at("bold")), "{hl:?}");
+        assert!(has("markup.raw.inline", at("code`")), "{hl:?}");
+        assert!(has("markup.link.text", at("link]")), "{hl:?}");
+        assert!(has("markup.link.url", at("ttp://")), "{hl:?}");
     }
 
     #[test]
