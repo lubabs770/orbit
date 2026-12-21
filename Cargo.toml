@@ -10,9 +10,9 @@ repository = "https://github.com/lubabs770/orbit"
 rust-version = "1.90"
 
 [workspace.dependencies]
-orbit-core = { path = "crates/orbit-core" }
-orbit-lua = { path = "crates/orbit-lua" }
-orbit-tui = { path = "crates/orbit-tui" }
+orbit-core = { path = "crates/orbit-core", version = "0.1.0" }
+orbit-lua = { path = "crates/orbit-lua", version = "0.1.0" }
+orbit-tui = { path = "crates/orbit-tui", version = "0.1.0" }
 ropey = "1.6"
 tree-sitter = "0.27"
 streaming-iterator = "0.1"
