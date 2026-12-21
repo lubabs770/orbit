@@ -124,8 +124,25 @@ fn parser(lang: LanguageId) -> Option<Parser> {
     Some(p)
 }
 
-fn parse(p: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
+/// Time an incremental reparse may take. A syntax error near the top of a
+/// big file makes tree-sitter's error recovery slow; past this budget the
+/// old tree (already shifted by the edit) is kept, so colours lag instead
+/// of typing.
+pub const REPARSE_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn parse(
+    p: &mut Parser,
+    rope: &Rope,
+    old: Option<&Tree>,
+    budget: Option<std::time::Duration>,
+) -> Option<Tree> {
     let len = rope.len_bytes();
+    let deadline = budget.map(|b| std::time::Instant::now() + b);
+    let mut progress = |_: &tree_sitter::ParseState| match deadline {
+        Some(d) if std::time::Instant::now() > d => std::ops::ControlFlow::Break(()),
+        _ => std::ops::ControlFlow::Continue(()),
+    };
+    let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
     p.parse_with_options(
         &mut |byte, _| {
             if byte >= len {
@@ -135,7 +152,7 @@ fn parse(p: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
             &chunk.as_bytes()[byte - start..]
         },
         old,
-        None,
+        Some(options),
     )
 }
 
@@ -147,7 +164,7 @@ fn point_at(rope: &Rope, byte: usize) -> Point {
 impl Syntax {
     pub fn new(lang: LanguageId, text: &Rope) -> Option<Self> {
         let mut p = parser(lang)?;
-        let tree = parse(&mut p, text, None)?;
+        let tree = parse(&mut p, text, None, None)?;
         Some(Syntax { lang, tree })
     }
 
@@ -175,7 +192,7 @@ impl Syntax {
             });
         }
         if let Some(mut p) = parser(self.lang) {
-            if let Some(t) = parse(&mut p, new, Some(&self.tree)) {
+            if let Some(t) = parse(&mut p, new, Some(&self.tree), Some(REPARSE_BUDGET)) {
                 self.tree = t;
             }
         }

@@ -22,9 +22,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - `[+]` clears when undo returns to the saved revision; `:w <path>` turns on syntax for scratch buffers
 - Task 13: release workflow (draft release on `v*` tags; no tag pushed), README
 - Final opus whole-branch review: 9 findings, all fixed — crash save now works when a command panics mid-borrow (catch_unwind), runaway Lua stopped after 2 s (instruction hook; JIT off so it fires), paste goes to the prompt/picker, palette query waits for DA1 (no stray keys over SSH), saves write through symlinks with a 0600 temp file, terminal restored on every startup error path, horizontal scroll by display columns, tiny-terminal panics, file picker walk time-capped
+- Perf on a 50k-line Rust file (debug build): open 55 ms, frame ~2 ms, edits 3-9 ms; a syntax error at the top used to cost 1.4 s per key, now capped at 50 ms (reparse budget, old tree kept) + tree-sitter/LuaJIT optimised in dev builds
 
 ## Doing
-- M1 hardening: perf on 50k lines, dogfooding, clipboard, more themes, markdown
+- M1 hardening: dogfooding, clipboard, more themes, markdown
 
 ## Next
 - Follow-up: SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)

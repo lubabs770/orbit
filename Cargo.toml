@@ -38,3 +38,12 @@ ignore = "0.4"
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# Parsing and Lua run unoptimised in debug builds otherwise; typing into a big
+# file with a syntax error took over a second.
+[profile.dev.package.tree-sitter]
+opt-level = 3
+[profile.dev.package.tree-sitter-rust]
+opt-level = 3
+[profile.dev.package.mlua-sys]
+opt-level = 3
