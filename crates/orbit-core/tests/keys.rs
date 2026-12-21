@@ -284,3 +284,35 @@ fn save_readonly_dir_errors_keeps_buffer() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn save_as_detects_language() {
+    let dir = std::env::temp_dir().join(format!("orbit-saveas-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("x.rs");
+    let mut ed = editor("#[|]#");
+    feed(&mut ed, "ifn main() {}<esc>");
+    feed(&mut ed, &format!(":w {}<ret>", p.display()));
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "fn main() {}");
+    assert!(ed.buffer().syntax.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undo_to_saved_text_clears_modified() {
+    let dir = std::env::temp_dir().join(format!("orbit-mod-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("m.txt");
+    std::fs::write(&p, "abc").unwrap();
+    let mut ed = editor("#[|]#");
+    ed.open(&p).unwrap();
+    feed(&mut ed, "wd");
+    assert!(ed.buffer().modified);
+    feed(&mut ed, "u");
+    assert!(!ed.buffer().modified, "undo back to the file's text");
+    feed(&mut ed, "ix<esc>:w<ret>");
+    assert!(!ed.buffer().modified);
+    feed(&mut ed, "u");
+    assert!(ed.buffer().modified);
+    let _ = std::fs::remove_dir_all(&dir);
+}

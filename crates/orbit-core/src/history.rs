@@ -19,7 +19,7 @@ struct Pending {
     after: Selection,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct History {
     revisions: Vec<Revision>,
     /// Number of revisions currently applied.
@@ -27,11 +27,32 @@ pub struct History {
     /// Open undo-group nesting depth and the changes collected so far.
     depth: usize,
     pending: Option<Pending>,
+    /// `current` when the buffer was last saved; `None` once that revision
+    /// is gone (undone, then overwritten by a new edit).
+    saved: Option<usize>,
+    /// Saved mid-group: the save covers the pending changes.
+    save_after_flush: bool,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        History {
+            revisions: Vec::new(),
+            current: 0,
+            depth: 0,
+            pending: None,
+            saved: Some(0),
+            save_after_flush: false,
+        }
+    }
 }
 
 impl History {
     /// Records an applied change. Drops anything that was undone.
     pub fn commit(&mut self, forward: Transaction, inverse: Transaction) {
+        if self.saved.is_some_and(|s| s > self.current) {
+            self.saved = None;
+        }
         self.revisions.truncate(self.current);
         self.revisions.push(Revision { forward, inverse });
         self.current = self.revisions.len();
@@ -108,6 +129,28 @@ impl History {
                 },
             );
         }
+        if std::mem::take(&mut self.save_after_flush) {
+            self.saved = Some(self.current);
+        }
+    }
+
+    /// Marks the current text (including changes still in an open group)
+    /// as saved.
+    pub fn mark_saved(&mut self) {
+        if self.pending.is_some() {
+            self.save_after_flush = true;
+        } else {
+            self.saved = Some(self.current);
+        }
+    }
+
+    /// Whether the text differs from the last save, judged by history.
+    pub fn is_modified(&self) -> bool {
+        if self.save_after_flush {
+            return false;
+        }
+        self.pending.as_ref().is_some_and(|p| !p.forward.is_empty())
+            || self.saved != Some(self.current)
     }
 
     /// The transaction to apply to undo the latest change.
@@ -134,6 +177,55 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         self.current < self.revisions.len()
+    }
+}
+
+#[cfg(test)]
+mod saved_tests {
+    use super::*;
+    use crate::{ChangeSet, Rope, Selection};
+
+    fn change(h: &mut History, text: &mut Rope, at: usize) {
+        let cs = ChangeSet::from_changes(text.len_chars(), [(at, at, Some("x".to_string()))]);
+        let inv = cs.invert(text);
+        cs.apply(text);
+        h.record(cs, inv, Selection::point(0), Selection::point(0));
+    }
+
+    #[test]
+    fn undo_back_to_save_is_unmodified() {
+        let mut h = History::default();
+        let mut t = Rope::from_str("ab");
+        assert!(!h.is_modified());
+        change(&mut h, &mut t, 0);
+        assert!(h.is_modified());
+        h.mark_saved();
+        assert!(!h.is_modified());
+        change(&mut h, &mut t, 0);
+        assert!(h.is_modified());
+        h.undo();
+        assert!(!h.is_modified(), "back at the saved revision");
+        h.undo();
+        assert!(h.is_modified());
+        // a new edit after undoing past the save loses the saved revision
+        change(&mut h, &mut t, 0);
+        h.undo();
+        h.redo();
+        assert!(h.is_modified());
+    }
+
+    #[test]
+    fn save_inside_group_covers_pending() {
+        let mut h = History::default();
+        let mut t = Rope::from_str("ab");
+        h.begin_group();
+        change(&mut h, &mut t, 0);
+        h.mark_saved();
+        assert!(!h.is_modified());
+        h.end_group();
+        assert!(!h.is_modified());
+        h.undo();
+        assert!(h.is_modified());
     }
 }
 

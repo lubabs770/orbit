@@ -492,7 +492,6 @@ impl Editor {
             if let Some(syn) = &mut buf.syntax {
                 syn.update(&buf.text, &spans);
             }
-            buf.modified = true;
             for v in self.views.values_mut().filter(|v| v.buffer == buf_id) {
                 v.selection = v.selection.map(&txn.changes);
             }
@@ -508,6 +507,9 @@ impl Editor {
                     after,
                 );
             }
+            let buf = self.buffers.get_mut(&buf_id).unwrap();
+            // modified exactly when away from the saved revision
+            buf.modified = buf.history.is_modified();
             self.events
                 .push(EditorEvent::BufferChanged { buffer: buf_id });
         } else if let Some(sel) = txn.selection {

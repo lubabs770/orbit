@@ -1068,7 +1068,12 @@ fn save(e: &mut Editor, a: &Args) -> R {
                 .map_err(|e| e.to_string())?
                 .join(path)
         };
-        e.buffer_mut().path = Some(abs);
+        let buf = e.buffer_mut();
+        if buf.syntax.is_none() {
+            buf.syntax = crate::syntax::LanguageId::detect(&abs, &buf.text)
+                .and_then(|lang| crate::syntax::Syntax::new(lang, &buf.text));
+        }
+        buf.path = Some(abs);
     }
     let path = e
         .buffer()
@@ -1078,6 +1083,7 @@ fn save(e: &mut Editor, a: &Args) -> R {
     let text = e.text().clone();
     crate::save::atomic_write(&path, &text).map_err(|err| format!("{}: {err}", path.display()))?;
     let buf = e.buffer_mut();
+    buf.history.mark_saved();
     buf.modified = false;
     let id = buf.id;
     e.events
