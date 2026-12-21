@@ -75,7 +75,7 @@ assert_eq!(s.ranges(), &[Range::new(0,8)]); assert_eq!(s.primary_index(), 0);
 
 - [ ] Step 1: Tests `apply_insert_delete`, `map_pos_assoc` (insert at the cursor: `Before` stays, `After` moves), `invert_roundtrip` (apply then apply invert == original for 3 random-ish multi-change cases), `compose_equals_sequential`, `history_undo_redo_truncate`.
 - [ ] Step 2: Run → FAIL. Step 3: Implement. Step 4: Run → PASS. Step 5: Commit `feat(core): changesets, transactions, linear history`.
-- [ ] Step 6: **Consult fable** (Agent, model `fable`): review `selection.rs` + `transaction.rs` + `history.rs` for correctness of mapping/invert/compose and the merge invariant. Apply fixes, commit.
+- [ ] Step 6: **Consult opus** (Agent, model `opus`, "think hard"): review `selection.rs` + `transaction.rs` + `history.rs` for correctness of mapping/invert/compose and the merge invariant. Apply fixes, commit.
 
 ### Task 4: Editor state, motions and the native command set
 
@@ -163,7 +163,7 @@ The expected strings for Helix-specific motions are verified against Helix behav
 - `:lua <code>` and `:source <file>` are Rust commands in `orbit` that evaluate through `Runtime::exec(code, chunk_name)`.
 - `config_dir()` resolution follows the Global Constraints. `runtime_dir()` is `$ORBIT_RUNTIME`, else `<exe dir>/runtime`, else `CARGO_MANIFEST_DIR/../../runtime` in debug builds.
 
-- [ ] Step 0: **Consult fable** on this API surface + the borrow/dispatch design before writing it. Record changes in this plan.
+- [ ] Step 0: **Consult opus** (think hard) on this API surface + the borrow/dispatch design before writing it. Record changes in this plan.
 - [ ] Step 1: Tests in `crates/orbit/tests/lua.rs`: `define_and_run_lua_command` (defines a command that inserts "hi", runs it, text == "hi"), `lua_command_calls_native_command` (re-entrancy: `orbit.command.run("move.right")` inside a Lua command works), `hook_receives_buffer_changed`, `lua_error_is_contained` (a command that `error("boom")` → `run_command` returns Err, messages contain "boom", a following `editor.borrow_mut()` succeeds; Review Focus 4), `broken_init_falls_back` (a config dir whose init.lua has a syntax error → App::new succeeds, defaults keymap present, an error message recorded), `clean_skips_config`.
 - [ ] Steps 2–5: FAIL → implement → PASS → commit `feat(lua): runtime, orbit API, contained errors`.
 
@@ -251,7 +251,7 @@ The expected strings for Helix-specific motions are verified against Helix behav
 
 - [ ] Step 1: `release.yml` on tag `v*`: builds `--release` for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`. Each archive = binary + `runtime/` + licenses. Uploads to a GitHub release (draft). **Do not push a tag tonight.** Sam releases.
 - [ ] Step 2: README: install from source, keys overview, config location, `orbit ctl` examples. `docs/lua-api.md`: every `orbit.*` function from Task 7 with one example each.
-- [ ] Step 3: **Consult fable** for a whole-branch code review. Fix the important findings, commit.
+- [ ] Step 3: **Consult opus** (think hard) for a whole-branch code review. Fix the important findings, commit.
 - [ ] Step 4: Confirm CI is green on all three OSes. Update PROGRESS.md (done / follow-ups: dynamic grammars, full Helix theme port, undo tree, clipboard). Commit, push.
 
 ---
