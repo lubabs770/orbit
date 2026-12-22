@@ -143,3 +143,14 @@ Commands: `surround.add`, `surround.delete`, `surround.replace`,
 `surround.select_inside`, `surround.select_around`, `surround.match`,
 `git.next_hunk`, `git.prev_hunk`, `git.reset_hunk`, `git.blame_line`,
 `git.blame`, `git.refresh`.
+
+## Process buffers
+```lua
+local b = orbit.process.open("python3", { focus = false, cwd = "/tmp" })  -- buffer id; nil command = your shell
+orbit.process.send(b, "print(6*7)")   -- goes in as an input line (each line sent with Enter)
+orbit.process.list()                  -- { {buffer=, command=, running=}, ... }
+orbit.repl.py = "python3"             -- the REPL <space>e starts for .py files
+```
+Commands: `process.open`, `process.send_input`, `process.history_prev`,
+`process.history_next`, `process.interrupt`, `process.eof`, `process.kill`,
+`repl.send`, `repl.attach`.
