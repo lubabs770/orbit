@@ -137,6 +137,20 @@ fn completion_pops_up_as_you_type_and_tab_accepts() {
 }
 
 #[test]
+fn esc_with_the_list_open_closes_it_and_leaves_insert_mode() {
+    let (app, d) = app("\n");
+    feed(&app, "ial");
+    assert!(app.wait_until(T, |a| !popup(a).is_empty()), "list opened");
+    feed(&app, "<esc>");
+    assert!(popup(&app).is_empty());
+    assert_eq!(app.rt.editor.borrow().mode, orbit_core::Mode::Normal);
+    // so :wq saves and quits instead of being typed
+    feed(&app, ":wq<ret>");
+    assert_eq!(std::fs::read_to_string(d.join("x.fk")).unwrap(), "al\n");
+    assert!(app.rt.editor.borrow().should_quit);
+}
+
+#[test]
 fn rename_changes_every_occurrence_in_one_undo_step() {
     let (app, _d) = app("foo\nfoo bar foo\n");
     feed(&app, ":rename baz<ret>");
@@ -280,54 +294,3 @@ fn real_clangd_smoke() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-#[ignore]
-fn repro_wq_with_clangd() {
-    let app = App::new(AppOptions {
-        clean: true,
-        config_dir: None,
-        runtime_dir: default_runtime_dir(),
-        palette: None,
-    })
-    .unwrap();
-    let dir = std::env::temp_dir().join(format!("orbit-wq-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let main = dir.join("foarek.c");
-    std::fs::write(
-        &main,
-        "#include <stdio.h>\n\n\nint main(void){\n\nprintf(\"hello\");\n\nreturn 0;\n}\n",
-    )
-    .unwrap();
-    app.open_files(std::slice::from_ref(&main));
-    std::thread::sleep(Duration::from_secs(3));
-    app.poll();
-    feed(&app, "5ggoprin");
-    for _ in 0..30 {
-        std::thread::sleep(Duration::from_millis(100));
-        app.poll();
-    }
-    eprintln!(
-        "popup open: {:?} mode={:?}",
-        app.rt.editor.borrow().popup.is_some(),
-        app.rt.editor.borrow().mode
-    );
-    feed(&app, "<esc>");
-    eprintln!(
-        "after esc: popup={:?} mode={:?}",
-        app.rt.editor.borrow().popup.is_some(),
-        app.rt.editor.borrow().mode
-    );
-    feed(&app, ":wq<ret>");
-    for _ in 0..30 {
-        std::thread::sleep(Duration::from_millis(100));
-        app.poll();
-    }
-    let ed = app.rt.editor.borrow();
-    let msgs: Vec<String> = ed.messages.iter().map(|m| m.text.clone()).collect();
-    eprintln!(
-        "quit={} modified={} disk={:?}\nmsgs={msgs:#?}",
-        ed.should_quit,
-        ed.buffer().modified,
-        std::fs::read_to_string(&main).unwrap()
-    );
-}

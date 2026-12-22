@@ -318,7 +318,12 @@ impl App {
                     KeyCode::Char('y') if ctrl => crate::lsp::accept_completion(rt, lsp),
                     // Enter is a newline unless you picked an item
                     KeyCode::Enter if moved => crate::lsp::accept_completion(rt, lsp),
-                    KeyCode::Esc => crate::lsp::close_completion(rt, lsp),
+                    // closes the list and, as usual, leaves insert mode (so a
+                    // `:wq` typed next isn't typed into the file)
+                    KeyCode::Esc => {
+                        crate::lsp::close_completion(rt, lsp);
+                        return false;
+                    }
                     _ => return false,
                 }
                 true
