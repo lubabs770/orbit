@@ -145,6 +145,18 @@ pub(crate) fn install(runtime: &Rc<Runtime>) -> mlua::Result<()> {
             })?,
         )?;
     }
+    {
+        // the next typed character runs `name` with it as the only argument
+        let w = w.clone();
+        command.set(
+            "await_char",
+            lua.create_function(move |_, name: String| {
+                let rt = rt(&w)?;
+                ed(&rt)?.await_char = Some(name);
+                Ok(())
+            })?,
+        )?;
+    }
     orbit.set("command", command)?;
 
     // ---- keymap
