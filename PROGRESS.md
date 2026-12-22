@@ -121,7 +121,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - packaging/: packaging guide + Homebrew formula template (unpublished)
 
 ## Doing
-- Nothing. M4 is on main.
+- M5 (AI): decided 2026-12-22 (decision log in docs/superpowers/specs/M5-proposal.md; all as recommended except 6: a real selection sends only itself). Building M5a (providers, keys, `<space>i`) on branch m5a; M5b and M5c stack on it.
 
 ## Next (follow-ups, none blocking)
 - M4 gaps: a pty line over ~1 KB to a program in canonical mode is cut short; runbook sessions and process buffers are Unix-only (Windows uses pipes, no pty); `env` adapter needs a setenv API; a runbook run is two undo steps; folds don't come back on undo

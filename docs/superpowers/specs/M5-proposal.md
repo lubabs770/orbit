@@ -1,8 +1,31 @@
-# M5 proposal: AI
+# M5 spec: AI
 
-Status: **proposal, waiting for Sam.** Same format as M2 to M4: each
-decision has options and a recommendation. Answer by number ("all as
-recommended", or "4: B, rest as recommended").
+Status: **decided** (see the decision log). The sections below are the
+original proposal, kept for the reasoning; where the log differs, the log
+wins.
+
+## Decision log
+
+Sam approved on the plan card on **2026-12-22**: all as recommended,
+except decision 6.
+
+| # | Decision | Final |
+| --- | --- | --- |
+| 0 | Shape | Three PRs in order: **M5a** providers, keys, `<space>i`; **M5b** ghost text and virtual text; **M5c** ACP agent buffers. |
+| 1 | HTTP | `curl` through the jobs engine; keys on stdin, never in argv. |
+| 2 | Providers | Anthropic Messages and OpenAI-compatible formats, in `orbit.ai.providers`. |
+| 3 | Keys | Environment variables, `key_cmd`, or the `ant auth login` sign-in; never stored. |
+| 4 | Models | `claude-opus-5-5` at effort `low` for actions; `claude-haiku-5-5` for ghost text. |
+| 5 | `<space>i` | Instruction prompt; each selection rewritten in place in parallel; one undo step; `:ai`, `<space>I` / `:ai-ask`. |
+| 6 | Context | **Changed by Sam: a real selection sends only that selection** (with the instruction, language and path). With only a cursor, the whole file goes (up to 3000 lines, else 200 lines around the cursor), cached across cursors. |
+| 7 | Ghost text when | Off by default; when on, after 300 ms idle in insert; `Tab` accepts; `<A-\>` asks once. |
+| 8 | Ghost text how | Prefix/suffix prompt for Anthropic and OpenAI, native `suffix` for Ollama; virtual text in core. |
+| 9 | Agents | ACP client; markdown conversation buffer; tool calls folded; plan as a checklist. |
+| 10 | Which agents | `orbit.agents` table (Claude Code via its ACP adapter, Gemini, any ACP agent); never installed by Orbit; `<space>c`. |
+| 11 | Agent files | Orbit serves `fs/read_text_file` / `fs/write_text_file` through buffers; writes saved, asks if you have unsaved edits. |
+| 12 | Permissions | Asked in the prompt line; "always" per session; `agent.permission` event. |
+| 13 | MCP | Agents get `orbit mcp` for this instance by default. |
+| 14 | Visibility | Statusline spinner and an `*ai-log*` buffer with tokens and estimated cost. |
 
 M5 in the roadmap (design spec, section 3): agent buffers (ACP), ghost-text
 completion, AI as a selection → action, and provider config. Two AI pieces
