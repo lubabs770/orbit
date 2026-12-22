@@ -55,6 +55,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "shell.run_command",
         "run COMMAND [TEMPFILE] [N TOTAL] into this buffer's *run* buffer",
     ),
+    ("ai.edit", "rewrite each selection by an instruction (AI)"),
+    ("ai.ask", "ask the AI about the selection or file; answer in *ai*"),
+    ("ai.log", "show every AI request sent, with tokens"),
     (
         "shell.stop_into",
         "stop streams going into lines FIRST..LAST of this buffer",
@@ -115,6 +118,10 @@ struct Batch {
     buf: BufferId,
     slots: Vec<Slot>,
     command: String,
+    /// AI replies: stdout is a JSON reply in this wire format (M5a).
+    ai: Option<String>,
+    /// An AI answer for `*ai*` (kept as written), not an edit.
+    ask: bool,
 }
 
 #[derive(Default)]
@@ -231,6 +238,33 @@ pub fn run(
             );
             Ok(())
         }
+        "ai.edit" | "ai.ask" if arg.trim().is_empty() => {
+            let label = if name == "ai.edit" { "ai:" } else { "ask ai:" };
+            rt.editor.borrow_mut().open_prompt(
+                PromptKind::Input {
+                    command: name.into(),
+                },
+                label,
+            );
+            Ok(())
+        }
+        "ai.log" => {
+            let mut ed = rt.editor.borrow_mut();
+            let log = ed
+                .buffers
+                .values()
+                .find(|b| b.title.as_deref() == Some("*ai-log*"))
+                .map(|b| b.id);
+            match log {
+                Some(id) => {
+                    ed.show_buffer(id);
+                    Ok(())
+                }
+                None => Err("ai: nothing sent yet".into()),
+            }
+        }
+        "ai.edit" => ai_start(rt, shell, arg.trim(), false),
+        "ai.ask" => ai_start(rt, shell, arg.trim(), true),
         "shell.insert" => collect(rt, shell, &arg, Mode::Insert),
         "shell.pipe" => collect(rt, shell, &arg, Mode::Pipe),
         "shell.cancel" => {
@@ -241,7 +275,12 @@ pub fn run(
             let ids: Vec<JobId> = sh
                 .targets
                 .iter()
-                .filter(|(_, (b, _))| *b == buf || Some(*b) == run_buf)
+                .filter(|(_, (b, t))| {
+                    // AI requests are cancelled from any buffer
+                    let ai = matches!(t, Target::Collect { batch, .. }
+                        if sh.batches.get(batch).is_some_and(|bt| bt.ai.is_some()));
+                    *b == buf || Some(*b) == run_buf || ai
+                })
                 .map(|(id, _)| *id)
                 .collect();
             for id in &ids {
@@ -366,7 +405,7 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
                     stdin: None,
                 })
                 .collect();
-            start_batch(shell, src, slots, specs, label);
+            start_batch(shell, src, slots, specs, label, None);
             Ok(())
         }
         _ => {
@@ -547,6 +586,7 @@ fn start_batch(
     slots: Vec<Slot>,
     specs: Vec<Spec>,
     command: String,
+    ai: Option<String>,
 ) {
     let mut sh = shell.borrow_mut();
     sh.next_batch += 1;
@@ -556,7 +596,9 @@ fn start_batch(
         Batch {
             buf,
             slots,
+            ask: ai.as_deref().is_some_and(|_| command.starts_with("ai ask")),
             command,
+            ai,
         },
     );
     for (slot, spec) in specs.into_iter().enumerate() {
@@ -608,8 +650,210 @@ fn collect(rt: &Runtime, shell: &RefCell<Shell>, command: &str, mode: Mode) -> R
         });
     }
     drop(ed);
-    start_batch(shell, buf, slots, specs, command.to_string());
+    start_batch(shell, buf, slots, specs, command.to_string(), None);
     Ok(())
+}
+
+/// `<space>i` (`ask` false): one request per selection, each reply
+/// replacing its selection (or going in at its cursor), all in one undo
+/// step. `<space>I` (`ask` true): one question about the selections (or
+/// the file), answered at the end of the `*ai*` buffer.
+fn ai_start(
+    rt: &Runtime,
+    shell: &RefCell<Shell>,
+    instruction: &str,
+    ask: bool,
+) -> Result<(), String> {
+    use crate::ai::{body, curl_config, Request, Task};
+    let p = crate::ai::provider(rt, if ask { "ask" } else { "edit" })?;
+    let auth = crate::ai::resolve_auth(&p)?;
+    let max_lines = crate::ai::file_lines(rt);
+    let mut ed = rt.editor.borrow_mut();
+    let src = ed.buffer().id;
+    let cwd = buffer_cwd(&ed, src);
+    let b = ed.buffer();
+    let path = b
+        .path
+        .as_ref()
+        .map_or("[scratch]".to_string(), |p| p.display().to_string());
+    let language = b
+        .syntax
+        .as_ref()
+        .map_or("text", |s| s.lang.name())
+        .to_string();
+    let text = b.text.clone();
+    let ranges: Vec<(usize, usize)> = ed.selection().iter().map(|r| (r.from(), r.to())).collect();
+    let primary = ed.selection().primary().from();
+    // a cursor is a one-char range: anything longer is a real selection
+    let real = |(s, e): (usize, usize)| e > s + 1;
+    // the whole file, or `max_lines` around `pos` when it's longer
+    let around = |pos: usize| -> String {
+        let n = text.len_lines();
+        if n <= max_lines {
+            return text.to_string();
+        }
+        // 200 lines around the cursor, labelled so line numbers still mean
+        // something
+        let line = text.char_to_line(pos);
+        let (a, z) = (line.saturating_sub(100), (line + 100).min(n));
+        format!(
+            "[lines {}-{} of {n}]\n{}",
+            a + 1,
+            z,
+            text.slice(text.line_to_char(a)..text.line_to_char(z))
+        )
+    };
+    let mut jobs: Vec<(String, (usize, usize), bool)> = Vec::new();
+    let (target, label) = if ask {
+        let sel: Vec<String> = ranges
+            .iter()
+            .filter(|r| real(**r))
+            .map(|(s, e)| text.slice(*s..*e).to_string())
+            .collect();
+        let context = if sel.is_empty() {
+            around(primary)
+        } else {
+            sel.join("\n...\n")
+        };
+        let r = Request {
+            instruction,
+            path: &path,
+            language: &language,
+            task: Task::Ask { context: &context },
+        };
+        jobs.push((body(&p, &r).to_string(), (0, 0), false));
+        // the answer goes at the end of *ai*, shown beside this buffer
+        let out = match ed
+            .buffers
+            .values()
+            .find(|b| b.title.as_deref() == Some("*ai*"))
+        {
+            Some(b) => b.id,
+            None => {
+                let id = ed.new_buffer(orbit_core::Rope::new(), None);
+                let b = ed.buffers.get_mut(&id).expect("just made");
+                b.title = Some("*ai*".into());
+                b.kind = Some("process".into());
+                id
+            }
+        };
+        if ed.view_for_buffer(out).is_none() {
+            let back = ed.focus;
+            ed.run_native("window.split_v", &vec![])?;
+            ed.show_buffer(out);
+            ed.focus = back;
+        }
+        let doc = ed.buffers[&out].text.clone();
+        let end = doc.len_chars();
+        let sep = if end == 0 { "" } else { "\n" };
+        let head = format!("{sep}## {instruction}\n\n");
+        ed.apply_to_buffer(out, Transaction::change(&doc, [(end, end, Some(head))]));
+        let b = ed.buffers.get_mut(&out).expect("exists");
+        b.history.mark_saved();
+        b.modified = false;
+        let end = ed.buffers[&out].text.len_chars();
+        jobs[0].1 = (end, end);
+        (out, format!("ai ask: {instruction}"))
+    } else {
+        for &(s, e) in &ranges {
+            let (json, range, trim) = if real((s, e)) {
+                let sel = text.slice(s..e).to_string();
+                let r = Request {
+                    instruction,
+                    path: &path,
+                    language: &language,
+                    task: Task::Rewrite { selection: &sel },
+                };
+                (body(&p, &r).to_string(), (s, e), !sel.ends_with('\n'))
+            } else {
+                let line_no = text.char_to_line(s);
+                let ls = text.line_to_char(line_no);
+                let le = crate::shell::line_end_of(&text, line_no);
+                let line = format!("{}<<CURSOR>>{}", text.slice(ls..s), text.slice(s..le));
+                let file = around(s);
+                let r = Request {
+                    instruction,
+                    path: &path,
+                    language: &language,
+                    task: Task::Insert {
+                        file: &file,
+                        line: &line,
+                        line_no: line_no + 1,
+                    },
+                };
+                // at the start of a non-empty line the reply goes on its own line
+                (body(&p, &r).to_string(), (s, s), s != ls || le == ls)
+            };
+            jobs.push((json, range, trim));
+        }
+        (src, format!("ai: {instruction}"))
+    };
+    if let Some((json, ..)) = jobs.iter().find(|(j, ..)| j.len() > crate::ai::MAX_BODY) {
+        return Err(format!(
+            "ai: request too big ({} MiB, limit 8): select less",
+            json.len() >> 20
+        ));
+    }
+    let mut slots = Vec::new();
+    let mut specs = Vec::new();
+    for (json, (s, e), trim) in jobs {
+        // ponytail: the log keeps the first 20k chars of each body; bigger
+        // files would make it megabytes per action
+        let shown: String = json.chars().take(20_000).collect();
+        let more = if shown.len() < json.len() {
+            format!(" … ({} bytes)", json.len())
+        } else {
+            String::new()
+        };
+        crate::ai::log(
+            &mut ed,
+            &format!("── {} / {} ({}): {shown}{more}", p.name, p.model, label),
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).expect("we made it");
+        slots.push(Slot {
+            mark: ed.buffers.get_mut(&target).expect("exists").marks.add(s, e),
+            out: String::new(),
+            err: String::new(),
+            result: None,
+            trim,
+        });
+        specs.push(Spec {
+            command: crate::ai::CURL.into(),
+            cwd: Some(cwd.clone()),
+            stdin: Some(curl_config(&p, &auth, &value)),
+        });
+    }
+    let n = slots.len();
+    ed.info(format!(
+        "ai: asking {} ({n} request{})…",
+        p.model,
+        if n == 1 { "" } else { "s" }
+    ));
+    drop(ed);
+    start_batch(shell, target, slots, specs, label, Some(p.format.clone()));
+    Ok(())
+}
+
+/// AI requests still waiting for a reply (the statusline spinner).
+pub fn ai_pending(sh: &Shell) -> usize {
+    sh.targets
+        .values()
+        .filter(|(_, t)| match t {
+            Target::Collect { batch, .. } => sh.batches.get(batch).is_some_and(|b| b.ai.is_some()),
+            _ => false,
+        })
+        .count()
+}
+
+/// The char offset at the end of `line`, before its line break.
+pub(crate) fn line_end_of(text: &orbit_core::Rope, line: usize) -> usize {
+    let start = text.line_to_char(line);
+    let s = text.line(line);
+    let mut n = s.len_chars();
+    while n > 0 && matches!(s.char(n - 1), '\n' | '\r') {
+        n -= 1;
+    }
+    start + n
 }
 
 /// The runner's back end: streams `args[0]` into the source buffer's
@@ -1114,12 +1358,14 @@ impl App {
     fn apply_batch(&self, bt: Batch) {
         let mut failed = Vec::new();
         let mut stderr = Vec::new();
+        let mut notes = Vec::new();
         self.rt.as_command(|| {
             let mut ed = self.rt.editor.borrow_mut();
             let Some(b) = ed.buffers.get(&bt.buf) else {
                 return;
             };
             let doc = b.text.clone();
+            let crlf = doc.len_lines() > 1 && doc.line(0).to_string().ends_with("\r\n");
             let mut changes = Vec::new();
             for s in &bt.slots {
                 let Some((from, to)) = ed.buffers[&bt.buf].marks.get(s.mark) else {
@@ -1128,8 +1374,35 @@ impl App {
                 match &s.result {
                     Some(Ok(0)) if s.out.len() + s.err.len() <= MAX_OUTPUT => {
                         let mut out = s.out.clone();
+                        if let Some(format) = &bt.ai {
+                            match crate::ai::parse_reply(format, &out) {
+                                Ok((text, usage)) => {
+                                    notes.push(usage.note(&self.rt));
+                                    out = if bt.ask {
+                                        text
+                                    } else {
+                                        crate::ai::strip_fences(&text)
+                                    };
+                                    out = out.replace("\r\n", "\n");
+                                    // a selection that ended a line still ends one
+                                    if !s.trim && !out.ends_with('\n') {
+                                        out.push('\n');
+                                    }
+                                    if crlf {
+                                        out = out.replace('\n', "\r\n");
+                                    }
+                                }
+                                Err(e) => {
+                                    failed.push(e);
+                                    continue;
+                                }
+                            }
+                        }
                         if s.trim && out.ends_with('\n') {
                             out.pop();
+                            if crlf && out.ends_with('\r') {
+                                out.pop();
+                            }
                         }
                         changes.push((from, to, Some(out)));
                         if let Some(l) = s.err.lines().next() {
@@ -1156,6 +1429,22 @@ impl App {
             }
         });
         let mut ed = self.rt.editor.borrow_mut();
+        if bt.ai.is_some() {
+            let mut log = format!("   reply: {}", notes.join("; "));
+            if !failed.is_empty() {
+                log.push_str(&format!("\n   failed: {}", failed.join("; ")));
+            }
+            crate::ai::log(&mut ed, &log);
+            if let Some(b) = ed
+                .buffers
+                .get_mut(&bt.buf)
+                .filter(|b| b.kind.as_deref() == Some("process"))
+            {
+                // the *ai* answers buffer never holds work to lose
+                b.history.mark_saved();
+                b.modified = false;
+            }
+        }
         ed.events.push(EditorEvent::JobFinished {
             buffer: bt.buf,
             command: bt.command.clone(),

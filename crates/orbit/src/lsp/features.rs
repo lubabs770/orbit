@@ -1577,6 +1577,32 @@ pub fn health(rt: &Runtime) -> String {
             ));
         }
     }
+    // AI (M5): requests go through curl; keys are never shown
+    out.push_str(&format!(
+        "\nAI\n  {} curl (every AI request uses it)\n",
+        mark(which("curl").is_some())
+    ));
+    for task in ["edit", "ask", "ghost"] {
+        match crate::ai::provider(rt, task) {
+            Ok(p) => {
+                let key = if p.key_cmd.is_some() {
+                    "key from key_cmd".to_string()
+                } else if p
+                    .key_env
+                    .as_deref()
+                    .is_some_and(|v| std::env::var(v).is_ok_and(|k| !k.is_empty()))
+                {
+                    format!("key in ${}", p.key_env.as_deref().unwrap_or(""))
+                } else if p.format == "anthropic" {
+                    "no key set: uses `ant auth login` if signed in".to_string()
+                } else {
+                    "no key (fine for a local server)".to_string()
+                };
+                out.push_str(&format!("  {task}: {} {}  ({key})\n", p.name, p.model));
+            }
+            Err(e) => out.push_str(&format!("  {task}: {e}\n")),
+        }
+    }
     out
 }
 

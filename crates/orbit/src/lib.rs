@@ -2,6 +2,7 @@
 //! socket and `orbit ctl`.
 
 pub mod adapter;
+pub mod ai;
 pub mod app;
 pub mod cli;
 pub mod clipboard;

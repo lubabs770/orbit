@@ -479,6 +479,45 @@ PATH nothing shows.
 after its text. Staging and commits are left to a future git plugin; Lua
 has `orbit.git.hunks()` and `orbit.git.blame(line)` to build one.
 
+## 12b. AI
+
+**Set up.** Orbit uses Anthropic's API by default. It needs one of these:
+- `ANTHROPIC_API_KEY` in your environment
+- a `key_cmd` that prints the key (e.g. from the macOS Keychain)
+- the `ant auth login` sign-in
+
+`orbit --health` shows which one it found. Requests go through `curl`. The
+key goes to curl on its standard input, never on a command line, and is
+never written anywhere.
+
+**`<space>i`: change code by an instruction.** Type what you want ("add
+error handling", "rename to snake_case").
+- Each selection is rewritten in place, all at once, as one undo step: `u`
+  takes the whole edit back.
+- A selection sends only itself, the file's path and language, and the
+  instruction.
+- With only a cursor, the reply goes in at the cursor, and the whole file
+  (up to 3000 lines) goes along as context.
+- `Alt-p` in the prompt brings back earlier instructions. Every prompt
+  remembers its history, `:` included.
+
+**`<space>I`: ask.** A question about the selection (or the file). The
+answer goes in the `*ai*` buffer beside it.
+
+**What it costs.** `:ai-log` lists every request: the exact text sent, the
+tokens used and an estimated cost. While requests are out, the statusline
+shows `⋯ ai`.
+
+**Other models.** In your `init.lua`:
+```lua
+orbit.ai.use.edit = "sonnet"                -- cheaper and faster than the default Opus
+orbit.ai.providers.ollama.model = "qwen2.5-coder:7b"
+orbit.ai.use.edit = "ollama"                -- a local model; nothing leaves your machine
+orbit.ai.providers.claude.key_cmd = "security find-generic-password -w -s anthropic"
+```
+Providers speak either Anthropic's format or the OpenAI-compatible one,
+which covers OpenAI, Ollama, LM Studio, OpenRouter and llama.cpp.
+
 ## 13. Scripting from outside: `orbit ctl`
 
 Each running Orbit listens on a private local socket and sets
