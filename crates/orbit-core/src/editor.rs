@@ -66,6 +66,12 @@ pub struct Buffer {
     /// for the text at `blame_version`.
     pub blame: Vec<String>,
     pub blame_version: u64,
+    /// What owns the buffer when it isn't a plain file: `process` (M4).
+    pub kind: Option<String>,
+    /// Shown instead of `[scratch]` for a buffer without a file.
+    pub title: Option<String>,
+    /// A running process writes to this buffer (`:q` asks first).
+    pub live: bool,
 }
 
 /// Ranges that follow the text as it changes, like selections do. Text
@@ -126,8 +132,17 @@ impl Buffer {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| p.display().to_string()),
-            None => "[scratch]".to_string(),
+            None => self
+                .title
+                .clone()
+                .unwrap_or_else(|| "[scratch]".to_string()),
         }
+    }
+
+    /// Unsaved text that `:q` and closing should protect (a process
+    /// transcript never counts).
+    pub fn unsaved(&self) -> bool {
+        self.modified && self.kind.as_deref() != Some("process")
     }
 }
 
@@ -380,6 +395,9 @@ pub struct Editor {
     pub options: Options,
     pub theme: crate::theme::Theme,
     pub should_quit: bool,
+    /// The live process buffers `:q` last warned about; it warns again
+    /// when they change.
+    pub quit_warned: Vec<BufferId>,
     /// Last regex used by `select.regex`, for `n`.
     pub last_search: Option<String>,
     /// Insert mode was entered by append (`a`); leaving it shrinks back.
@@ -418,6 +436,7 @@ impl Editor {
             options: Options::default(),
             theme: crate::theme::Theme::terminal(None),
             should_quit: false,
+            quit_warned: Vec::new(),
             last_search: None,
             insert_append: false,
             custom_modes: Default::default(),
@@ -465,6 +484,9 @@ impl Editor {
                 blame: Vec::new(),
                 blame_version: 0,
                 version: 0,
+                kind: None,
+                title: None,
+                live: false,
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -601,6 +623,9 @@ impl Editor {
         let before = self.views[&view].selection.clone();
         let changed = !txn.changes.is_empty();
         let buf = self.buffers.get_mut(&buf_id).expect("buffer exists");
+        // a process transcript has no undo: output isn't yours to undo, and
+        // history would keep every line a server ever printed
+        let record = record && buf.kind.as_deref() != Some("process");
         if changed {
             let spans = txn.changes.edits(&buf.text);
             let inverse = txn.changes.invert(&buf.text);
@@ -655,7 +680,9 @@ impl Editor {
             syn.update(&buf.text, &spans);
         }
         // no window made this edit: undo keeps the cursor where it is
-        buf.history.record(txn.changes, inverse, None, None);
+        if buf.kind.as_deref() != Some("process") {
+            buf.history.record(txn.changes, inverse, None, None);
+        }
         buf.modified = buf.history.is_modified();
         buf.version += 1;
         self.events.push(EditorEvent::BufferChanged { buffer });
@@ -1027,6 +1054,9 @@ impl Editor {
             "bn" | "bnext" => "buffer.next",
             "bp" | "bprev" => "buffer.prev",
             "cd" => return Ok(whole_rest("shell.cd")),
+            "term" | "proc" | "process" => return Ok(whole_rest("process.open")),
+            "process-kill" => "process.kill",
+            "repl-attach" => return Ok(whole_rest("repl.attach")),
             "jobs" => "shell.jobs",
             "health" | "checkhealth" => "health",
             "format" | "fmt" => "lsp.format",

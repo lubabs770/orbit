@@ -70,7 +70,7 @@ pub fn write_recovery(ed: &Editor, dir: &Path) -> std::io::Result<usize> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut n = 0;
-    for b in ed.buffers.values().filter(|b| b.modified) {
+    for b in ed.buffers.values().filter(|b| b.unsaved()) {
         let file = dir.join(format!("{ts}-{}-{}", b.id, sanitize(&b.name())));
         write_private(&file, &b.text.to_string())?;
         let original = b

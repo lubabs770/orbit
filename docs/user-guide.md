@@ -244,9 +244,8 @@ With several selections, each one gets its own process, all running at
 once (at most one per CPU core; the rest wait their turn).
 
 Programs run through `$SHELL -c` with plain pipes, so they see `TERM=dumb`
-and `NO_COLOR=1` and print no colours. Interactive programs (an editor, a
-pager, a REPL) need a real terminal and come with process buffers in a
-later milestone.
+and `NO_COLOR=1` and print no colours. Interactive programs (a REPL, a
+server you talk to) go in a process buffer instead (below).
 
 **Where output goes** is an option:
 
@@ -268,6 +267,53 @@ beside the source.
 
 **Hooks:** `orbit.on("job.finished", function(ev) ... end)` gets
 `ev.command`, `ev.code` and `ev.buffer` when a job ends.
+
+### Process buffers and REPLs
+
+`:term python3` (or `:proc`, or `:term` alone for your shell) runs a
+program in a buffer in a split. The buffer is ordinary text: search it,
+select it, yank from it. Everything after the program's last output is
+your input line.
+
+| Keys (in a process buffer) | What |
+| --- | --- |
+| `<ret>` (insert mode) | send the input line |
+| `<A-p>`, `<A-n>` (insert mode) | previous / next input |
+| `<C-c>` | interrupt the program (Ctrl-c) |
+| `<C-d>` (insert mode) | end of input (Ctrl-d) |
+| `:process-kill` | stop it |
+
+Closing the buffer (`:bc`) stops the program. `:q` while programs run
+warns once; `:q` again stops them and quits. When a program ends, the
+buffer keeps its transcript with an `[exited N]` line.
+
+**Send code to a REPL:** `<space>e` sends each selection, or the cursor's
+line, to the REPL for the file's language, starting it in a split the
+first time (your cursor stays in the file). A `.lua` file runs inside
+Orbit instead. The table is in `runtime/lua/repl.lua`:
+
+```lua
+orbit.repl.py = "ipython"          -- change one
+orbit.repl.sql = "sqlite3 my.db"   -- add one
+```
+
+`:repl-attach` points the file at a process buffer you already started
+(the only running one, or `:repl-attach <buffer id>`).
+
+On macOS and Linux the program gets a real terminal (a PTY), so REPLs
+show their prompts and don't hold back output. Orbit strips colour and
+cursor codes and keeps the text; a progress bar that redraws its line
+shows only its last state. On Windows the program gets pipes for now, so
+some REPLs need their interactive flag (`python -i`).
+
+Programs see `TERM=dumb` and `INSIDE_ORBIT=1`. Shell plugins that redraw
+the line as you type (zsh autopair, syntax highlighting, autosuggestions)
+garble a process buffer the way they garble Emacs's shell; skip them in
+your shell config:
+
+```sh
+[[ -n $INSIDE_ORBIT ]] || source ~/.zsh/plugins/autopair.zsh
+```
 
 ## 11. Language servers, formatters, linters
 
@@ -416,3 +462,4 @@ unsaved) and `:recover-clear` deletes them.
 | Clipboard does nothing on Linux | install `wl-clipboard` (Wayland) or `xclip` (X11) |
 | `orbit ctl` finds nothing | run it from a shell started inside Orbit, or pass `--socket` |
 | Can't find `runtime/` | set `ORBIT_RUNTIME=/path/to/orbit/runtime` |
+| A shell in `:term` shows garbled lines | a line-redrawing plugin: skip it when `INSIDE_ORBIT` is set (section 10) |
