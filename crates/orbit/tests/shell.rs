@@ -62,8 +62,14 @@ fn bang_streams_output_below_and_reruns_replace_it() {
     feed(&app, "u");
     assert_eq!(
         text(&app),
+        "printf 'a\\nb\\nc\\n'\na\nb\nc\nnext",
+        "a re-run (delete old + new output) is one undo step"
+    );
+    feed(&app, "u");
+    assert_eq!(
+        text(&app),
         "printf 'a\\nb\\nc\\n'\nnext",
-        "the streamed output is one undo step"
+        "the first run is one undo step"
     );
 }
 
@@ -237,14 +243,23 @@ fn output_placement_option() {
     assert_eq!(text(&app), "hi", "replace: the command becomes its output");
 
     let app = self::app("echo bg");
-    set(&app, "orbit.option.set('shell_output', 'buffer-background')");
+    set(
+        &app,
+        "orbit.option.set('shell_output', 'buffer-background')",
+    );
     feed(&app, "<A-!>");
     wait(&app);
     assert_eq!(text(&app), "echo bg", "focus stays on the source");
     let ed = app.rt.editor.borrow();
-    assert!(ed.buffers.values().any(|b| b.text == "bg\n"), "output went to a new buffer");
+    assert!(
+        ed.buffers.values().any(|b| b.text == "bg\n"),
+        "output went to a new buffer"
+    );
     drop(ed);
-    assert!(app.rt.exec("orbit.option.set('shell_output', 'nowhere')", "t").is_err());
+    assert!(app
+        .rt
+        .exec("orbit.option.set('shell_output', 'nowhere')", "t")
+        .is_err());
 }
 
 #[test]
@@ -265,7 +280,11 @@ fn pipe_uses_stdout_only() {
     feed(&app, "%|echo warning >&2; tr a-z A-Z<ret>");
     wait(&app);
     assert_eq!(text(&app), "ABC", "stderr never lands in the buffer");
-    assert!(message(&app).contains("stderr: warning"), "{}", message(&app));
+    assert!(
+        message(&app).contains("stderr: warning"),
+        "{}",
+        message(&app)
+    );
 }
 
 #[test]
@@ -275,7 +294,12 @@ fn output_arrives_even_when_the_buffer_is_hidden() {
     feed(&app, ":e /dev/null<ret>");
     wait(&app);
     let ed = app.rt.editor.borrow();
-    assert!(ed.buffers.values().any(|b| b.text == "sleep 0.2; echo later\nlater\n"), "output applied without a window");
+    assert!(
+        ed.buffers
+            .values()
+            .any(|b| b.text == "sleep 0.2; echo later\nlater\n"),
+        "output applied without a window"
+    );
 }
 
 #[test]
@@ -287,7 +311,11 @@ fn rerun_after_editing_the_line_start_still_replaces() {
     assert_eq!(text(&app), "command echo x\nx\n");
     feed(&app, "<A-!>");
     wait(&app);
-    assert_eq!(text(&app), "command echo x\nx\n", "same line, old output replaced");
+    assert_eq!(
+        text(&app),
+        "command echo x\nx\n",
+        "same line, old output replaced"
+    );
 }
 
 #[test]
@@ -300,4 +328,18 @@ fn a_flood_is_capped_and_the_editor_stays_usable() {
     assert!(t.ends_with("[output stopped at 8 MiB]\n"));
     feed(&app, "ggiZ<esc>");
     assert!(text(&app).starts_with("Zyes"));
+}
+
+#[test]
+fn job_finished_reaches_lua() {
+    let app = app("exit 3");
+    set(
+        &app,
+        "orbit.on('job.finished', function(e) last_job = e.command .. '=' .. e.code end)",
+    );
+    feed(&app, "<A-!>");
+    wait(&app);
+    app.rt.fire_events();
+    let got: String = app.rt.lua.globals().get("last_job").unwrap();
+    assert_eq!(got, "exit 3=3");
 }

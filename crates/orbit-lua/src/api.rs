@@ -42,6 +42,21 @@ pub(crate) fn event_table(lua: &Lua, w: &W, ev: &EditorEvent) -> mlua::Result<Ta
             },
         )?,
         EditorEvent::ModeChanged { mode } => t.set("mode", mode.as_str())?,
+        EditorEvent::JobFinished {
+            buffer,
+            command,
+            code,
+        } => {
+            t.set(
+                "buffer",
+                BufferHandle {
+                    id: *buffer,
+                    w: w.clone(),
+                },
+            )?;
+            t.set("command", command.as_str())?;
+            t.set("code", *code)?;
+        }
     }
     Ok(t)
 }
@@ -200,11 +215,12 @@ pub(crate) fn install(runtime: &Rc<Runtime>) -> mlua::Result<()> {
         orbit.set(
             "on",
             lua.create_function(move |_, (event, f): (String, Function)| {
-                const KNOWN: [&str; 4] = [
+                const KNOWN: [&str; 5] = [
                     "buffer.changed",
                     "mode.changed",
                     "buffer.opened",
                     "buffer.saved",
+                    "job.finished",
                 ];
                 if !KNOWN.contains(&event.as_str()) {
                     return Err(err(format!(

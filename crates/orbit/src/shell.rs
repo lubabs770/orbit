@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use orbit_core::editor::PromptKind;
+use orbit_core::editor::{EditorEvent, PromptKind};
 use orbit_core::movement::line_end;
 use orbit_core::{BufferId, Editor, Transaction};
 use orbit_lua::Runtime;
@@ -139,6 +139,16 @@ pub fn buffer_cwd(ed: &Editor, buf: BufferId) -> PathBuf {
         .or_else(|| std::env::current_dir().ok())
         .map(|p| p.canonicalize().unwrap_or(p))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Applies `txn` to `buf`; returns the revision that will hold it: a new
+/// one, or (inside the running command's undo group) the one the group
+/// becomes when the command ends.
+fn apply_rev(ed: &mut Editor, buf: BufferId, txn: Transaction) -> Option<usize> {
+    let before = ed.buffers.get(&buf)?.history.revision_count();
+    ed.apply_to_buffer(buf, txn);
+    let after = ed.buffers.get(&buf)?.history.revision_count();
+    (after <= before + 1).then_some(before)
 }
 
 fn resolve_dir(base: &Path, arg: &str) -> Result<PathBuf, String> {
@@ -302,7 +312,7 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
             }
             drop(ed);
             for (out, mark, cmd) in starts {
-                start_stream(shell, out, mark, cmd, cwd.clone(), live);
+                start_stream(shell, out, mark, cmd, cwd.clone(), live, Vec::new());
             }
             Ok(())
         }
@@ -339,6 +349,8 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
             for (cmd, _, line) in cmds {
                 let line_start = ed.text().line_to_char(line);
                 let mut sh = shell.borrow_mut();
+                // revisions made here join the run's one undo step
+                let mut prep = Vec::new();
                 // the same command line run again (matched by line, so
                 // editing the line's start still counts as the same one)
                 let doc = ed.text().clone();
@@ -359,7 +371,8 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
                         }
                         if let Some((s, e)) = ed.buffers[&src].marks.get(om) {
                             if e > s {
-                                ed.apply_to_buffer(src, Transaction::change(&doc, [(s, e, None)]));
+                                let txn = Transaction::change(&doc, [(s, e, None)]);
+                                prep.extend(apply_rev(&mut ed, src, txn));
                             }
                             ed.buffer_mut().marks.set(om, s, s);
                         }
@@ -374,10 +387,8 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
                         } else {
                             // the command is on the last line: give the output a line
                             let end = doc.len_chars();
-                            ed.apply_to_buffer(
-                                src,
-                                Transaction::change(&doc, [(end, end, Some("\n".into()))]),
-                            );
+                            let txn = Transaction::change(&doc, [(end, end, Some("\n".into()))]);
+                            prep.extend(apply_rev(&mut ed, src, txn));
                             end + 1
                         };
                         let le = line_end(ed.text().slice(..), line);
@@ -387,11 +398,12 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
                         om
                     }
                 };
-                starts.push((out_mark, cmd));
+                prep.dedup();
+                starts.push((out_mark, cmd, prep));
             }
             drop(ed);
-            for (mark, cmd) in starts {
-                let id = start_stream(shell, src, mark, cmd, cwd.clone(), live);
+            for (mark, cmd, prep) in starts {
+                let id = start_stream(shell, src, mark, cmd, cwd.clone(), live, prep);
                 let mut sh = shell.borrow_mut();
                 if let Some(o) = sh.outputs.iter_mut().find(|o| o.0 == src && o.2 == mark) {
                     o.3 = Some(id);
@@ -409,6 +421,7 @@ fn start_stream(
     command: String,
     cwd: PathBuf,
     live: bool,
+    revs: Vec<usize>,
 ) -> JobId {
     let mut sh = shell.borrow_mut();
     let id = sh.jobs.spawn(Spec {
@@ -423,7 +436,7 @@ fn start_stream(
         live,
         held: String::new(),
         bytes: 0,
-        revs: Vec::new(),
+        revs,
         ends_with_newline: true,
         cleanup: None,
     };
@@ -561,7 +574,7 @@ fn run_command(
     let end = ed.buffers[&out].text.len_chars();
     let mark = ed.buffers.get_mut(&out).unwrap().marks.add(end, end);
     drop(ed);
-    let id = start_stream(shell, out, mark, cmd, cwd, live);
+    let id = start_stream(shell, out, mark, cmd, cwd, live, Vec::new());
     if let Some((_, Target::Stream { cleanup: c, .. })) = shell.borrow_mut().targets.get_mut(&id) {
         *c = cleanup;
     }
@@ -757,6 +770,12 @@ impl App {
                             b.modified = false;
                         }
                     }
+                    let code = *result.as_ref().unwrap_or(&-1);
+                    ed.events.push(EditorEvent::JobFinished {
+                        buffer: buf,
+                        command: command.clone(),
+                        code,
+                    });
                     match &result {
                         Ok(0) => ed.info(format!("`{command}` done")),
                         Ok(c) => ed.error(format!("`{command}` exited {c}")),
@@ -835,6 +854,11 @@ impl App {
             }
         });
         let mut ed = self.rt.editor.borrow_mut();
+        ed.events.push(EditorEvent::JobFinished {
+            buffer: bt.buf,
+            command: bt.command.clone(),
+            code: if failed.is_empty() { 0 } else { 1 },
+        });
         if !failed.is_empty() {
             ed.error(format!(
                 "`{}` failed for {} selection(s), left unchanged: {}",

@@ -231,6 +231,14 @@ pub enum EditorEvent {
     BufferOpened { buffer: BufferId },
     #[serde(rename = "buffer.saved")]
     BufferSaved { buffer: BufferId },
+    /// A shell job ended; `code` is its exit status (-1 when killed or
+    /// it couldn't start).
+    #[serde(rename = "job.finished")]
+    JobFinished {
+        buffer: BufferId,
+        command: String,
+        code: i32,
+    },
 }
 
 impl EditorEvent {
@@ -240,6 +248,7 @@ impl EditorEvent {
             EditorEvent::ModeChanged { .. } => "mode.changed",
             EditorEvent::BufferOpened { .. } => "buffer.opened",
             EditorEvent::BufferSaved { .. } => "buffer.saved",
+            EditorEvent::JobFinished { .. } => "job.finished",
         }
     }
 }
