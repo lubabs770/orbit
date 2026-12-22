@@ -621,6 +621,10 @@ impl Editor {
             self.begin_group();
         } else if self.mode == Mode::Insert {
             self.end_group();
+            // a suggestion lives only while you type
+            for b in self.buffers.values_mut() {
+                b.ghost = None;
+            }
         }
         self.mode = mode;
         self.events.push(EditorEvent::ModeChanged {
@@ -1149,16 +1153,18 @@ impl Editor {
     }
 
     /// The focused buffer's suggestion, if it still applies: same text,
-    /// one cursor, sitting where it was asked for, in insert mode.
+    /// one cursor, sitting where it was asked for, in insert mode, with no
+    /// completion list, prompt or half-typed key sequence in the way.
     pub fn ghost(&self) -> Option<&Ghost> {
         let b = self.buffer();
         let sel = self.selection();
         let g = b.ghost.as_ref()?;
         let here = sel.len() == 1 && sel.primary().cursor(b.text.slice(..)) == g.pos;
-        (self.mode == Mode::Insert && g.version == b.version && here).then_some(g)
+        let clear = self.popup.is_none() && self.prompt.is_none() && self.pending_keys.is_empty();
+        (self.mode == Mode::Insert && g.version == b.version && here && clear).then_some(g)
     }
 
-    /// Puts the suggestion in (one undo step); `false` if there is none.
+    /// Puts the suggestion in, as if typed; `false` if there is none.
     pub fn accept_ghost(&mut self) -> bool {
         let Some(text) = self.ghost().map(|g| g.text.clone()) else {
             return false;

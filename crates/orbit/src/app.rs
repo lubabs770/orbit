@@ -235,7 +235,6 @@ impl App {
             key.code == KeyCode::Tab && !key.mods.ctrl && !key.mods.alt && !key.mods.shift;
         if was_insert
             && plain_tab
-            && !was_open
             && self
                 .rt
                 .as_command(|| self.rt.editor.borrow_mut().accept_ghost())
@@ -244,6 +243,18 @@ impl App {
         }
         let version = self.rt.editor.borrow().buffer().version;
         let _ = self.rt.handle_key(key);
+        {
+            // a suggestion that no longer applies (the cursor moved, or
+            // insert mode ended) is dropped, so it can't come back
+            let mut ed = self.rt.editor.borrow_mut();
+            if ed.ghost().is_none() && ed.buffer().ghost.is_some() && ed.popup.is_none() {
+                ed.buffer_mut().ghost = None;
+            }
+            if ed.mode != orbit_core::Mode::Insert {
+                drop(ed);
+                crate::shell::cancel_ghost(&self.shell);
+            }
+        }
         if !was_insert {
             // the key that entered insert mode typed nothing
             return;

@@ -111,6 +111,8 @@ enum Target {
         version: u64,
         format: String,
         out: String,
+        /// Asked for with `<A-\\>` (errors shown), not by the idle timer.
+        asked: bool,
     },
 }
 
@@ -863,9 +865,11 @@ pub fn ai_ghost(rt: &Runtime, shell: &RefCell<Shell>, asked: bool) -> Result<(),
     }
     let pos = sel.primary().cursor(t.slice(..));
     let line = t.char_to_line(pos);
-    // ponytail: only at the end of a line, so the suggestion can be drawn
-    // after the line's text; drawing it inline would lift this
-    if line_end_of(&t, line) != pos {
+    // ponytail: only at the end of a line, or before closing brackets and
+    // quotes (auto-pairs), so the suggestion can be drawn after the line's
+    // text; drawing it inline anywhere would lift this
+    let rest = t.slice(pos..line_end_of(&t, line)).to_string();
+    if !rest.chars().all(|c| ")]}>\"'`;,".contains(c)) {
         return quiet("ai: ghost text only at the end of a line".into());
     }
     let auth = match crate::ai::resolve_auth(&p) {
@@ -894,17 +898,22 @@ pub fn ai_ghost(rt: &Runtime, shell: &RefCell<Shell>, asked: bool) -> Result<(),
         },
     };
     let body = crate::ai::body(&p, &r);
+    // one line per request: these come on every pause in typing
     crate::ai::log(
         &mut ed,
-        &format!("── {} / {} (ghost): {body}", p.name, p.model),
+        &format!(
+            "── {} / {} (ghost): {path}:{}, {} chars before, {} after",
+            p.name,
+            p.model,
+            line + 1,
+            prefix.chars().count(),
+            suffix.chars().count()
+        ),
     );
     let cwd = buffer_cwd(&ed, buf);
     drop(ed);
+    cancel_ghost(shell);
     let mut sh = shell.borrow_mut();
-    if let Some(old) = sh.ghost_job.take() {
-        sh.targets.remove(&old);
-        sh.jobs.kill(old);
-    }
     let id = sh.jobs.spawn(Spec {
         command: crate::ai::CURL.into(),
         cwd: Some(cwd),
@@ -921,10 +930,20 @@ pub fn ai_ghost(rt: &Runtime, shell: &RefCell<Shell>, asked: bool) -> Result<(),
                 version,
                 format: p.format.clone(),
                 out: String::new(),
+                asked,
             },
         ),
     );
     Ok(())
+}
+
+/// Drops the ghost-text request out, if any.
+pub fn cancel_ghost(shell: &RefCell<Shell>) {
+    let mut sh = shell.borrow_mut();
+    if let Some(old) = sh.ghost_job.take() {
+        sh.targets.remove(&old);
+        sh.jobs.kill(old);
+    }
 }
 
 /// AI requests still waiting for a reply (the statusline spinner).
@@ -1432,6 +1451,7 @@ impl App {
                 version,
                 format,
                 out,
+                asked,
             } => {
                 let mut sh = self.shell.borrow_mut();
                 if sh.ghost_job == Some(id) {
@@ -1447,8 +1467,16 @@ impl App {
                 match reply {
                     Ok((text, usage)) => {
                         crate::ai::log(&mut ed, &format!("   ghost: {}", usage.note(&self.rt)));
-                        let text = crate::ai::strip_fences(&text).trim_end().to_string();
-                        if let Some(b) = ed.buffers.get_mut(&buf).filter(|b| b.version == version) {
+                        let text = crate::ai::strip_fences(&text)
+                            .replace("\r\n", "\n")
+                            .trim_end()
+                            .to_string();
+                        let typing = ed.mode == orbit_core::Mode::Insert;
+                        if let Some(b) = ed
+                            .buffers
+                            .get_mut(&buf)
+                            .filter(|b| typing && b.version == version)
+                        {
                             b.ghost = (!text.is_empty()).then_some(orbit_core::editor::Ghost {
                                 pos,
                                 text,
@@ -1458,7 +1486,10 @@ impl App {
                     }
                     Err(e) => {
                         crate::ai::log(&mut ed, &format!("   ghost failed: {e}"));
-                        ed.error(e);
+                        // the idle timer stays quiet (it'd repeat on every pause)
+                        if asked {
+                            ed.error(e);
+                        }
                     }
                 }
             }
