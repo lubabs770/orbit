@@ -22,6 +22,7 @@ or through `ORBIT_RUNTIME`.
 ```
 orbit [--clean] [FILES..]   edit files (--clean skips your config)
 orbit ctl <...>             talk to a running orbit
+orbit mcp [--no-shell]      an MCP server so agents can drive it
 ```
 
 ## Keys
@@ -91,6 +92,10 @@ orbit ctl read 1                    # a buffer's text
 orbit ctl sel get                   # the focused view's selections
 orbit ctl raw buffer.edit '{"id":1,"from":0,"to":0,"text":"hi"}'
 ```
+
+Coding agents can drive it too: `orbit mcp` is an MCP server (`claude mcp
+add orbit -- orbit mcp`). It can read, edit (each edit is one undo step),
+open files and run commands, shell included. `--no-shell` restricts it.
 
 ## Crashes
 

@@ -368,7 +368,31 @@ orbit ctl raw buffer.edit '{"id":1,"from":0,"to":0,"text":"hi"}'
 
 The protocol is JSON-RPC 2.0, one object per line. Methods: `state.get`,
 `command.list`, `command.run`, `buffer.read`, `buffer.edit`,
-`selection.set`, `events.subscribe`. Offsets are bytes.
+`buffer.diagnostics`, `selection.set`, `events.subscribe`. Offsets are
+bytes.
+
+### Agents: `orbit mcp`
+
+`orbit mcp` is an MCP server (stdio) for coding agents. It drives the
+Orbit you are looking at, through the same socket:
+
+```sh
+claude mcp add orbit -- orbit mcp     # Claude Code; other clients: command `orbit mcp`
+```
+
+The agent gets these tools:
+- `state`: buffers, focus, selections
+- `read_buffer`: numbered lines, unsaved changes included
+- `edit_buffer`: by line range or exact text
+- `open_file`, `list_commands`, `run_command`, `diagnostics`
+- `select`: you see the selection
+
+Each edit is one undo step, so `u` takes back an agent's change.
+Nothing is saved until the agent runs `file.save` or you `:w`.
+
+Everything is allowed by default, including shell commands, the runner
+and Lua: it's your agent on your own socket. `orbit mcp --no-shell`
+refuses those.
 
 ## 14. Crash recovery
 
