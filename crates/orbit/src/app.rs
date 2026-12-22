@@ -516,7 +516,7 @@ mod tests {
     #[test]
     fn default_keymap_and_theme_load() {
         let app = app();
-        assert_eq!(app.rt.editor.borrow().theme.name, "terminal");
+        assert_eq!(app.rt.editor.borrow().theme.name, "pick-a-theme");
         feed(&app, "<space>t");
         assert!(
             app.host.borrow().picker.is_some(),
@@ -533,7 +533,7 @@ mod tests {
         feed(&app, "gruv");
         assert_eq!(app.rt.editor.borrow().theme.name, "gruvbox", "live preview");
         feed(&app, "<esc>");
-        assert_eq!(app.rt.editor.borrow().theme.name, "terminal");
+        assert_eq!(app.rt.editor.borrow().theme.name, "pick-a-theme");
     }
 
     #[test]

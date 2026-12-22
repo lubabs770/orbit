@@ -1,0 +1,56 @@
+# pick-a-theme: Orbit's default, deliberately unpleasant so you choose your
+# own. Press <space>t to preview and pick one of the others, or set
+#   orbit.option.set("theme", "onedark")
+# in ~/.config/orbit/init.lua. (Orbit's own theme, MIT OR Apache-2.0.)
+
+"ui.background" = { bg = "nausea" }
+"ui.text" = { fg = "mud" }
+"ui.window" = { fg = "hotpink" }
+"ui.linenr" = { fg = "khaki", bg = "nausea" }
+"ui.linenr.selected" = { fg = "hotpink", modifiers = ["bold"] }
+"ui.cursor" = { fg = "nausea", bg = "orange" }
+"ui.cursor.primary" = { fg = "nausea", bg = "red" }
+"ui.selection" = { bg = "cyan" }
+"ui.statusline" = { fg = "lime", bg = "purple" }
+"ui.statusline.inactive" = { fg = "khaki", bg = "purple" }
+"ui.statusline.mode" = { fg = "purple", bg = "lime", modifiers = ["bold"] }
+"ui.statusline.hint" = { fg = "red", bg = "yellow", modifiers = ["bold", "slow_blink"] }
+"ui.popup" = { fg = "mud", bg = "salmon" }
+"ui.popup.border" = { fg = "hotpink", bg = "salmon" }
+"ui.help.key" = { fg = "purple", modifiers = ["bold"] }
+"ui.trail" = { fg = "hotpink" }
+
+"comment" = { fg = "orange", modifiers = ["italic"] }
+"keyword" = { fg = "hotpink", modifiers = ["bold"] }
+"function" = { fg = "teal", modifiers = ["underlined"] }
+"type" = { fg = "purple" }
+"string" = { fg = "olive" }
+"constant" = { fg = "red" }
+"constant.numeric" = { fg = "red" }
+"variable" = { fg = "mud" }
+"punctuation" = { fg = "khaki" }
+"operator" = { fg = "hotpink" }
+"label" = { fg = "teal" }
+"markup.heading" = { fg = "hotpink", modifiers = ["bold", "underlined"] }
+"markup.bold" = { modifiers = ["bold"] }
+"markup.italic" = { modifiers = ["italic"] }
+"markup.raw" = { fg = "olive", bg = "yellow" }
+"markup.link.url" = { fg = "teal", modifiers = ["underlined"] }
+"error" = { fg = "red", bg = "yellow" }
+"warning" = { fg = "orange" }
+"info" = { fg = "teal" }
+
+[palette]
+nausea = "#f2f5a9"
+mud = "#5c4b1e"
+hotpink = "#ff1493"
+khaki = "#a89c4e"
+orange = "#ff8c00"
+red = "#e00000"
+cyan = "#7ff9ff"
+lime = "#9aff00"
+purple = "#7b1fa2"
+salmon = "#ffa07a"
+yellow = "#ffff33"
+teal = "#008b8b"
+olive = "#6b8e23"

@@ -68,6 +68,10 @@ orbit.on("buffer.saved", function(ev) orbit.message("saved " .. ev.buffer:name()
 Start with the [user guide](docs/user-guide.md); example plugins are in [examples/](examples). The full API: [docs/lua-api.md](docs/lua-api.md). Themes use Helix's format; the
 built-in `terminal` theme follows your terminal's own colours.
 
+**The default theme, `pick-a-theme`, is ugly on purpose.** Press `<space>t` to
+preview the others and pick one, then make it stick with
+`orbit.option.set("theme", "<name>")` in `init.lua`.
+
 ## Talk to it: `orbit ctl`
 
 Each Orbit listens on a private local socket and sets `ORBIT_SOCKET` for the
