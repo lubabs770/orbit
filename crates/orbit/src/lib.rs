@@ -1,6 +1,7 @@
 //! The Orbit application: wiring, the terminal loop, the JSON-RPC state
 //! socket and `orbit ctl`.
 
+pub mod adapter;
 pub mod app;
 pub mod cli;
 pub mod clipboard;

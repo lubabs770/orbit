@@ -1,0 +1,287 @@
+//! M4b: editable listings, the folder adapter and git branches, through
+//! the real keymap.
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use orbit::app::{default_runtime_dir, App, AppOptions};
+use orbit_core::Key;
+
+fn app() -> App {
+    let a = App::new(AppOptions {
+        clean: true,
+        config_dir: None,
+        runtime_dir: default_runtime_dir(),
+        palette: None,
+    })
+    .unwrap();
+    // tests never touch the real trash
+    a.rt.exec(
+        "orbit.fs.trash = function(p) assert(os.remove(p)) end",
+        "=t",
+    )
+    .unwrap();
+    a
+}
+
+fn feed(app: &App, keys: &str) {
+    for k in Key::parse_seq(keys).unwrap() {
+        app.handle_key(k);
+    }
+}
+
+fn text(app: &App) -> String {
+    app.rt.editor.borrow().text().to_string()
+}
+
+fn msg(app: &App) -> String {
+    let ed = app.rt.editor.borrow();
+    ed.last_message()
+        .map(|m| m.text.clone())
+        .unwrap_or_default()
+}
+
+fn temp() -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "orbit-adapter-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(d.join("a.txt"), "A").unwrap();
+    std::fs::write(d.join("b.txt"), "B").unwrap();
+    d.canonicalize().unwrap()
+}
+
+fn open_dir(app: &App, d: &Path) {
+    app.open_files(&[d.to_path_buf()]);
+}
+
+#[test]
+fn a_folder_opens_as_an_editable_listing() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    assert_eq!(text(&a), "sub/\na.txt\nb.txt\n");
+    let ed = a.rt.editor.borrow();
+    assert_eq!(ed.buffer().kind.as_deref(), Some("adapter"));
+    assert_eq!(ed.buffer().name(), format!("{}/", d.display()));
+    assert_eq!(ed.buffer().cwd.as_deref(), Some(d.as_path()));
+}
+
+#[test]
+fn rename_and_move_by_editing() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jA2<esc>jghisub/<esc>:w<ret>");
+    assert!(d.join("a.txt2").is_file(), "{}", msg(&a));
+    assert_eq!(std::fs::read_to_string(d.join("sub/b.txt")).unwrap(), "B");
+    assert!(!d.join("b.txt").exists());
+    assert_eq!(text(&a), "sub/\na.txt2\n", "listed again");
+    assert!(!a.rt.editor.borrow().buffer().modified);
+}
+
+#[test]
+fn delete_asks_first_and_no_keeps_the_edits() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jjxd:w<ret>");
+    let label = a.rt.editor.borrow().prompt.as_ref().unwrap().label.clone();
+    assert_eq!(label, "rename 0, delete 1, create 0: apply? (y/n)");
+    feed(&a, "n<ret>");
+    assert!(d.join("b.txt").exists());
+    assert_eq!(text(&a), "sub/\na.txt\n", "edits kept");
+    feed(&a, ":w<ret>y<ret>");
+    assert!(!d.join("b.txt").exists(), "{}", msg(&a));
+    assert_eq!(text(&a), "sub/\na.txt\n");
+}
+
+#[test]
+fn new_lines_create_files_and_folders() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "geonew.md<ret>deep/er/<esc>:w<ret>");
+    assert!(d.join("new.md").is_file(), "{}", msg(&a));
+    assert!(d.join("deep/er").is_dir());
+    assert!(text(&a).starts_with("deep/\nsub/\n"));
+}
+
+#[test]
+fn renaming_onto_an_existing_name_fails_safely() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jghrb");
+    assert_eq!(text(&a), "sub/\nb.txt\nb.txt\n");
+    feed(&a, ":w<ret>");
+    assert!(msg(&a).contains("already exists"), "{}", msg(&a));
+    assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "A");
+    assert_eq!(
+        text(&a),
+        "sub/\na.txt\nb.txt\n",
+        "shows what is really there"
+    );
+}
+
+#[test]
+fn enter_opens_and_minus_goes_up() {
+    let (a, d) = (app(), temp());
+    std::fs::write(d.join("sub/inner.txt"), "in").unwrap();
+    open_dir(&a, &d);
+    feed(&a, "<ret>");
+    assert_eq!(text(&a), "inner.txt\n");
+    feed(&a, "<ret>");
+    assert_eq!(text(&a), "in");
+    feed(&a, "-");
+    assert_eq!(text(&a), "inner.txt\n", "- from a file opens its folder");
+    feed(&a, "-");
+    assert_eq!(text(&a), "sub/\na.txt\nb.txt\n");
+    let ed = a.rt.editor.borrow();
+    let line = ed.text().char_to_line(ed.selection().primary().head);
+    assert_eq!(line, 0, "the cursor is on the folder we came from");
+}
+
+#[test]
+fn quit_protects_unapplied_edits() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jA2<esc>:q<ret>");
+    assert!(!a.rt.editor.borrow().should_quit);
+    assert!(msg(&a).contains("unsaved"), "{}", msg(&a));
+}
+
+#[test]
+fn a_custom_adapter_from_lua() {
+    let a = app();
+    a.rt.exec(
+        r#"
+            _G.items = { "one", "two" }
+            _G.got = nil
+            orbit.adapter.define("words", {
+              list = function(ctx) ctx.title = "*words*"; return _G.items end,
+              apply = function(ctx, ch)
+                _G.got = ch
+                _G.items = { "uno", "two", "three" }
+              end,
+              keys = { ["<ret>"] = function(ctx) orbit.message("item " .. ctx.item.id) end },
+            })
+            orbit.adapter.open("words")
+            "#,
+        "=t",
+    )
+    .unwrap();
+    assert_eq!(text(&a), "one\ntwo\n");
+    assert_eq!(a.rt.editor.borrow().buffer().name(), "*words*");
+    feed(&a, "jA!<esc><ret>");
+    assert_eq!(msg(&a), "item two");
+    feed(&a, "kghvglcuno<esc>");
+    feed(&a, "geothree<esc>:w<ret>");
+    let renamed: String = a
+        .rt
+        .lua
+        .load("return _G.got.renamed[1].id .. '>' .. _G.got.renamed[1].text .. ' ' .. _G.got.added[1]")
+        .eval()
+        .unwrap();
+    assert!(
+        renamed.starts_with("one>uno") || renamed.starts_with("two>two!"),
+        "{renamed}"
+    );
+    assert_eq!(text(&a), "uno\ntwo\nthree\n");
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Tess")
+        .env("GIT_AUTHOR_EMAIL", "tess@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Tess")
+        .env("GIT_COMMITTER_EMAIL", "tess@example.invalid")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn git_branches_rename_delete_create_switch() {
+    let (a, d) = (app(), temp());
+    git(&d, &["init", "-q", "-b", "main"]);
+    git(&d, &["add", "."]);
+    git(&d, &["commit", "-q", "-m", "one"]);
+    git(&d, &["branch", "feature"]);
+    git(&d, &["branch", "old"]);
+    open_dir(&a, &d);
+    feed(&a, ":branches<ret>");
+    assert_eq!(text(&a), "feature\nmain\nold\n", "{}", msg(&a));
+    assert!(a.rt.editor.borrow().buffer().name().contains("(on main)"));
+    // rename feature, delete old, add fresh
+    feed(&a, "A-x<esc>jjxdgeofresh<esc>:w<ret>y<ret>");
+    let branches = git(&d, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(branches, "feature-x\nfresh\nmain\n", "{}", msg(&a));
+    assert_eq!(text(&a), "feature-x\nfresh\nmain\n");
+    feed(&a, "gg<ret>");
+    assert_eq!(git(&d, &["branch", "--show-current"]), "feature-x\n");
+}
+
+#[test]
+fn the_git_tags_example_works() {
+    let (a, d) = (app(), temp());
+    git(&d, &["init", "-q", "-b", "main"]);
+    git(&d, &["add", "."]);
+    git(&d, &["commit", "-q", "-m", "one"]);
+    git(&d, &["tag", "v1"]);
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/git-tags.lua");
+    a.rt.exec_file(&example).unwrap();
+    open_dir(&a, &d);
+    feed(&a, ":git.tags<ret>");
+    assert_eq!(text(&a), "v1\n", "{}", msg(&a));
+    feed(&a, "A.0<esc>ov2<esc>:w<ret>");
+    assert_eq!(git(&d, &["tag", "--list"]), "v1.0\nv2\n", "{}", msg(&a));
+}
+
+#[test]
+fn moving_a_line_keeps_the_file() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jxdp:w<ret>");
+    assert!(a.rt.editor.borrow().prompt.is_none(), "nothing to confirm");
+    assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "A");
+}
+
+#[test]
+fn a_stale_answer_is_refused() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jxd:w<ret><esc>u:adapter.confirm y<ret>");
+    assert!(d.join("a.txt").exists());
+    assert!(msg(&a).contains("changed since"), "{}", msg(&a));
+}
+
+#[test]
+fn wq_quits_only_after_yes() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jxd:wq<ret>");
+    assert!(!a.rt.editor.borrow().should_quit);
+    feed(&a, "y<ret>");
+    assert!(!d.join("a.txt").exists());
+    assert!(a.rt.editor.borrow().should_quit);
+}
+
+#[test]
+fn case_only_rename_and_enter_on_an_edited_line() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jA2<esc><ret>");
+    assert_eq!(text(&a), "A", "opens the listed a.txt, not a.txt2");
+    feed(&a, "-ghrA:w<ret>");
+    let names: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"A.txt".to_string()),
+        "{names:?} {}",
+        msg(&a)
+    );
+}

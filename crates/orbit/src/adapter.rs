@@ -1,0 +1,598 @@
+//! Editable output (M4b). Decisions: docs/superpowers/specs/M4-proposal.md
+//! (Sam, 2026-12-22).
+//!
+//! A Lua adapter lists things as lines (`list`); you edit the buffer as
+//! text; `:w` works out what was renamed, deleted and added
+//! (`orbit_core::listing`) and hands that to the adapter's `apply`, asking
+//! first only when something would be deleted. Then it lists again.
+//!
+//! ```lua
+//! orbit.adapter.define("name", {
+//!   list = function(ctx) return { "a", { id = "b", text = "B" } } end,
+//!   apply = function(ctx, changes) end, -- {renamed={{id=,text=}}, deleted={id}, added={text}}
+//!   keys = { ["<ret>"] = function(ctx) end }, -- ctx.item = {id=, text=} under the cursor
+//! })
+//! ```
+//!
+//! Also here: `orbit.fs` (what the folder adapter needs, which LuaJIT
+//! lacks) and `orbit.exec` (run a program, wait, get its output).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use mlua::{Function, Table, Value};
+use orbit_core::editor::{BufferId, PromptKind};
+use orbit_core::history::History;
+use orbit_core::listing::{changes, mark_lines, Changes, Line};
+use orbit_core::{Key, Mode, Rope, Selection, Transaction};
+use orbit_lua::{lua_error_text, Runtime};
+
+pub const COMMANDS: &[(&str, &str)] = &[
+    (
+        "adapter.open",
+        "open an editable listing: adapter.open <adapter> [arg]",
+    ),
+    (
+        "adapter.apply",
+        "apply this listing's edits (what :w does here)",
+    ),
+    (
+        "adapter.confirm",
+        "answer the apply question: adapter.confirm y|n",
+    ),
+    ("adapter.refresh", "list again, dropping your edits"),
+    ("file.open", "open a file (a folder opens as a listing)"),
+];
+
+struct Listing {
+    adapter: String,
+    arg: String,
+    lines: Vec<Line>,
+    /// Changes waiting for a yes, the buffer version they were read from,
+    /// and whether to quit afterwards (`:wq`).
+    pending: Option<(Changes, u64, bool)>,
+}
+
+#[derive(Default)]
+pub struct Adapters {
+    listings: HashMap<BufferId, Listing>,
+}
+
+impl Adapters {
+    pub fn is_listing(&self, buf: BufferId) -> bool {
+        self.listings.contains_key(&buf)
+    }
+}
+
+fn spec(rt: &Runtime, name: &str) -> Result<Table, String> {
+    let orbit: Table = rt.lua.globals().get("orbit").map_err(|e| e.to_string())?;
+    let all: Table = orbit.get("adapters").map_err(|e| e.to_string())?;
+    all.get::<Option<Table>>(name)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no adapter named {name}"))
+}
+
+fn ctx(rt: &Runtime, adapter: &str, arg: &str, buf: Option<BufferId>) -> Result<Table, String> {
+    let make = || -> mlua::Result<Table> {
+        let t = rt.lua.create_table()?;
+        t.set("adapter", adapter)?;
+        t.set("arg", arg)?;
+        t.set("buffer", buf)?;
+        Ok(t)
+    };
+    make().map_err(|e| e.to_string())
+}
+
+/// `list` results: strings, or `{ id =, text = }` tables.
+fn items(v: Table) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for item in v.sequence_values::<Value>() {
+        let (id, text) = match item.map_err(|e| e.to_string())? {
+            Value::String(s) => {
+                let s = s.to_string_lossy();
+                (s.clone(), s)
+            }
+            Value::Table(t) => {
+                let text: String = t.get("text").map_err(|e| e.to_string())?;
+                let id: Option<String> = t.get("id").map_err(|e| e.to_string())?;
+                (id.unwrap_or_else(|| text.clone()), text)
+            }
+            other => return Err(format!("list: unexpected {}", other.type_name())),
+        };
+        // one item, one line
+        let text = text.lines().next().unwrap_or("").to_string();
+        out.push((id, text));
+    }
+    Ok(out)
+}
+
+/// Lists `adapter` for `arg` into its buffer (reused if open), shown in
+/// the focused window, the cursor on `focus` (an item id) or line 1.
+pub fn open(
+    rt: &Runtime,
+    adapters: &RefCell<Adapters>,
+    adapter: &str,
+    arg: &str,
+    focus: Option<&str>,
+) -> Result<BufferId, String> {
+    let spec = spec(rt, adapter)?;
+    {
+        let ed = rt.editor.borrow();
+        adapters
+            .borrow_mut()
+            .listings
+            .retain(|b, _| ed.buffers.contains_key(b));
+    }
+    let existing = adapters
+        .borrow()
+        .listings
+        .iter()
+        .find(|(_, l)| l.adapter == adapter && l.arg == arg)
+        .map(|(b, _)| *b);
+    let c = ctx(rt, adapter, arg, existing)?;
+    let list: Function = spec
+        .get("list")
+        .map_err(|_| format!("adapter {adapter} has no list function"))?;
+    let listed: Table = list.call(c.clone()).map_err(|e| lua_error_text(&e))?;
+    let items = items(listed)?;
+    let title: Option<String> = c.get("title").unwrap_or(None);
+    let cwd: Option<String> = c.get("cwd").unwrap_or(None);
+
+    let mut ed = rt.editor.borrow_mut();
+    let buf = match existing.filter(|b| ed.buffers.contains_key(b)) {
+        Some(b) => b,
+        None => ed.new_buffer(Rope::new(), None),
+    };
+    ed.show_buffer(buf);
+    let mut text: String = items.iter().map(|(_, t)| format!("{t}\n")).collect();
+    if text.is_empty() {
+        text.push('\n');
+    }
+    let b = &ed.buffers[&buf];
+    let txn = Transaction::change(&b.text, [(0, b.text.len_chars(), Some(text))]);
+    ed.apply_to_buffer(buf, txn);
+    let b = ed.buffers.get_mut(&buf).expect("exists");
+    if let Some(old) = adapters.borrow_mut().listings.remove(&buf) {
+        for l in old.lines {
+            b.marks.remove(l.mark);
+        }
+    }
+    // a fresh listing: nothing to undo, nothing unsaved
+    b.history = History::default();
+    b.modified = false;
+    b.kind = Some("adapter".into());
+    b.title = Some(title.unwrap_or_else(|| format!("*{adapter}* {arg}")));
+    b.cwd = cwd.map(PathBuf::from).or(b.cwd.take());
+    let line = focus
+        .and_then(|f| items.iter().position(|(id, _)| id == f))
+        .unwrap_or(0);
+    let lines = mark_lines(b, items);
+    let pos = b.text.line_to_char(line.min(b.text.len_lines() - 1));
+    ed.set_selection(Selection::point(pos));
+    ed.set_mode(Mode::Normal);
+    adapters.borrow_mut().listings.insert(
+        buf,
+        Listing {
+            adapter: adapter.to_string(),
+            arg: arg.to_string(),
+            lines,
+            pending: None,
+        },
+    );
+    Ok(buf)
+}
+
+fn counts(ch: &Changes) -> String {
+    format!(
+        "rename {}, delete {}, create {}",
+        ch.renamed.len(),
+        ch.deleted.len(),
+        ch.added.len()
+    )
+}
+
+/// `:w` (`:wq` with `quit`) in a listing.
+fn apply(
+    rt: &Runtime,
+    adapters: &RefCell<Adapters>,
+    buf: BufferId,
+    quit: bool,
+) -> Result<(), String> {
+    let ch = {
+        let a = adapters.borrow();
+        let l = a.listings.get(&buf).ok_or("not a listing")?;
+        changes(&rt.editor.borrow().buffers[&buf], &l.lines)
+    };
+    if ch.is_empty() {
+        rt.editor.borrow_mut().info("no changes");
+        return Ok(());
+    }
+    if !ch.deleted.is_empty() {
+        let label = format!("{}: apply? (y/n)", counts(&ch));
+        let version = rt.editor.borrow().buffers[&buf].version;
+        if let Some(l) = adapters.borrow_mut().listings.get_mut(&buf) {
+            l.pending = Some((ch, version, quit));
+        }
+        rt.editor.borrow_mut().open_prompt(
+            PromptKind::Input {
+                command: "adapter.confirm".into(),
+            },
+            &label,
+        );
+        return Ok(());
+    }
+    run_apply(rt, adapters, buf, ch)?;
+    if quit {
+        rt.editor.borrow_mut().run_builtin("file.quit", &vec![])?;
+    }
+    Ok(())
+}
+
+/// Hands the changes to the adapter, then lists again.
+fn run_apply(
+    rt: &Runtime,
+    adapters: &RefCell<Adapters>,
+    buf: BufferId,
+    ch: Changes,
+) -> Result<(), String> {
+    let (adapter, arg) = {
+        let a = adapters.borrow();
+        let l = a.listings.get(&buf).ok_or("not a listing")?;
+        (l.adapter.clone(), l.arg.clone())
+    };
+    let spec = spec(rt, &adapter)?;
+    let f: Function = spec
+        .get("apply")
+        .map_err(|_| format!("adapter {adapter} can't apply edits (no apply function)"))?;
+    let table = (|| -> mlua::Result<Table> {
+        let lua = &rt.lua;
+        let t = lua.create_table()?;
+        let renamed = lua.create_table()?;
+        for (id, text) in &ch.renamed {
+            let r = lua.create_table()?;
+            r.set("id", id.as_str())?;
+            r.set("text", text.as_str())?;
+            renamed.push(r)?;
+        }
+        t.set("renamed", renamed)?;
+        t.set("deleted", ch.deleted.clone())?;
+        t.set("added", ch.added.clone())?;
+        Ok(t)
+    })()
+    .map_err(|e| e.to_string())?;
+    let c = ctx(rt, &adapter, &arg, Some(buf))?;
+    let result = match f.call::<Value>((c, table)) {
+        Ok(Value::String(s)) => Err(s.to_string_lossy()),
+        Ok(_) => Ok(()),
+        Err(e) => Err(lua_error_text(&e)),
+    };
+    // list again either way: the buffer shows what is really there now
+    let focus = {
+        let ed = rt.editor.borrow();
+        let t = ed.text().slice(..);
+        let line = t.char_to_line(ed.selection().primary().cursor(t));
+        t.line(line).to_string().trim_end().to_string()
+    };
+    open(rt, adapters, &adapter, &arg, Some(&focus))?;
+    result?;
+    rt.editor
+        .borrow_mut()
+        .info(format!("applied: {}", counts(&ch)));
+    Ok(())
+}
+
+/// The item under the cursor: (id, text), or (line, line) for a new line.
+fn item_at_cursor(rt: &Runtime, l: &Listing) -> (String, String) {
+    let ed = rt.editor.borrow();
+    let b = ed.buffer();
+    let t = b.text.slice(..);
+    let line = t.char_to_line(ed.selection().primary().cursor(t));
+    let start = t.line_to_char(line);
+    let text = t
+        .line(line)
+        .to_string()
+        .trim_end_matches(['\n', '\r'])
+        .to_string();
+    l.lines
+        .iter()
+        .rev()
+        .find(|x| b.marks.get(x.mark).is_some_and(|(s, _)| s == start))
+        .map(|x| (x.id.clone(), text.clone()))
+        .unwrap_or((text.clone(), text))
+}
+
+/// A key the listing's adapter handles (`keys` in its spec), in normal
+/// mode; `true` if it ran.
+pub fn key(rt: &Runtime, adapters: &RefCell<Adapters>, key: &Key) -> bool {
+    let (adapter, arg, buf, item) = {
+        let ed = rt.editor.borrow();
+        if ed.mode != Mode::Normal || !ed.pending_keys.is_empty() || ed.prompt.is_some() {
+            return false;
+        }
+        let buf = ed.buffer().id;
+        drop(ed);
+        let a = adapters.borrow();
+        let Some(l) = a.listings.get(&buf) else {
+            return false;
+        };
+        (l.adapter.clone(), l.arg.clone(), buf, item_at_cursor(rt, l))
+    };
+    let Ok(spec) = spec(rt, &adapter) else {
+        return false;
+    };
+    let f: Option<Function> = spec
+        .get::<Option<Table>>("keys")
+        .ok()
+        .flatten()
+        .and_then(|k| k.get(key.to_string()).ok());
+    let Some(f) = f else { return false };
+    let r = ctx(rt, &adapter, &arg, Some(buf)).and_then(|c| {
+        let it = rt.lua.create_table().map_err(|e| e.to_string())?;
+        it.set("id", item.0).map_err(|e| e.to_string())?;
+        it.set("text", item.1).map_err(|e| e.to_string())?;
+        c.set("item", it).map_err(|e| e.to_string())?;
+        rt.as_command(|| f.call::<()>(c))
+            .map_err(|e| lua_error_text(&e))
+    });
+    if let Err(e) = r {
+        rt.editor.borrow_mut().error(e);
+    }
+    true
+}
+
+fn absolute(p: &str) -> PathBuf {
+    let p = Path::new(p);
+    let p = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    p.canonicalize().unwrap_or(p)
+}
+
+/// Opens `path`: a folder as a listing, anything else as a file.
+pub fn open_path(rt: &Runtime, adapters: &RefCell<Adapters>, path: &str) -> Result<(), String> {
+    let abs = absolute(path);
+    if abs.is_dir() {
+        return open(rt, adapters, "dir", &abs.display().to_string(), None).map(|_| ());
+    }
+    rt.editor
+        .borrow_mut()
+        .run_builtin("file.open", &vec![path.to_string()])
+}
+
+/// Runs a host command from this module; `None` if `name` isn't ours.
+pub fn run(
+    rt: &Runtime,
+    adapters: &RefCell<Adapters>,
+    name: &str,
+    args: &orbit_core::Args,
+) -> Option<Result<(), String>> {
+    let buf = rt.editor.borrow().buffer().id;
+    let listing = adapters.borrow().is_listing(buf);
+    Some(match name {
+        "adapter.open" => match args.first() {
+            None => Err("usage: adapter.open <adapter> [arg]".into()),
+            Some(a) => {
+                let arg = args.get(1).map(String::as_str).unwrap_or("");
+                open(rt, adapters, a, arg, args.get(2).map(String::as_str)).map(|_| ())
+            }
+        },
+        "adapter.apply" | "file.save" if listing => apply(rt, adapters, buf, false),
+        "file.write_quit" if listing => apply(rt, adapters, buf, true),
+        "adapter.refresh" if listing => {
+            let (adapter, arg) = {
+                let a = adapters.borrow();
+                let l = &a.listings[&buf];
+                (l.adapter.clone(), l.arg.clone())
+            };
+            open(rt, adapters, &adapter, &arg, None).map(|_| ())
+        }
+        "adapter.apply" | "adapter.refresh" => Err("not a listing".into()),
+        "file.open" if args.is_empty() => rt.editor.borrow_mut().run_builtin(name, args),
+        "file.open" => open_path(rt, adapters, &args.join(" ")),
+        "adapter.confirm" => {
+            let pending = adapters
+                .borrow_mut()
+                .listings
+                .get_mut(&buf)
+                .and_then(|l| l.pending.take());
+            let version = rt.editor.borrow().buffers[&buf].version;
+            match pending {
+                None => Err("nothing waiting to apply".into()),
+                Some((_, v, _)) if v != version => {
+                    Err("the listing changed since: :w again".into())
+                }
+                Some((ch, _, quit))
+                    if args
+                        .first()
+                        .is_some_and(|a| a.trim().starts_with(['y', 'Y'])) =>
+                {
+                    run_apply(rt, adapters, buf, ch).and_then(|_| match quit {
+                        true => rt.editor.borrow_mut().run_builtin("file.quit", &vec![]),
+                        false => Ok(()),
+                    })
+                }
+                Some(_) => {
+                    rt.editor
+                        .borrow_mut()
+                        .info("not applied; your edits are still there (:w to try again)");
+                    Ok(())
+                }
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn lua_err(e: impl std::fmt::Display) -> mlua::Error {
+    mlua::Error::runtime(e.to_string())
+}
+
+/// Moves `path` to the system trash. Never deletes for good: if the
+/// trash refuses (no trash on that drive, no permission), it's an error
+/// and the file stays.
+fn trash(path: &Path) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::new();
+    // Finder via osascript needs a GUI session and Automation permission
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx.delete(path).map_err(|e| {
+        format!(
+            "{}: can't move to the trash ({e}); nothing deleted",
+            path.display()
+        )
+    })
+}
+
+/// `orbit.adapter`, `orbit.adapters`, `orbit.fs`, `orbit.exec`.
+pub fn lua_api(rt: &Runtime, adapters: &Rc<RefCell<Adapters>>) -> mlua::Result<()> {
+    let lua = &rt.lua;
+    let orbit: Table = lua.globals().get("orbit")?;
+    orbit.set("adapters", lua.create_table()?)?;
+
+    let a = lua.create_table()?;
+    a.set(
+        "define",
+        lua.create_function(|lua, (name, spec): (String, Table)| {
+            let all: Table = lua.globals().get::<Table>("orbit")?.get("adapters")?;
+            all.set(name, spec)
+        })?,
+    )?;
+    let (ed, ad) = (Rc::downgrade(&rt.editor), adapters.clone());
+    a.set(
+        "current",
+        lua.create_function(move |lua, ()| {
+            let ed = ed.upgrade().ok_or_else(|| lua_err("editor gone"))?;
+            let buf = ed.borrow().buffer().id;
+            let a = ad.borrow();
+            let Some(l) = a.listings.get(&buf) else {
+                return Ok(None);
+            };
+            let t = lua.create_table()?;
+            t.set("adapter", l.adapter.as_str())?;
+            t.set("arg", l.arg.as_str())?;
+            t.set("buffer", buf)?;
+            Ok(Some(t))
+        })?,
+    )?;
+    orbit.set("adapter", a)?;
+    rt.exec(
+        "orbit.adapter.open = function(name, arg, focus)\n\
+           orbit.command.run('adapter.open', { name, arg or '', focus })\n\
+         end",
+        "=adapter",
+    )
+    .map_err(lua_err)?;
+
+    let fs = lua.create_table()?;
+    fs.set(
+        "list",
+        lua.create_function(|lua, dir: String| {
+            let mut entries: Vec<(bool, String)> = std::fs::read_dir(&dir)
+                .map_err(|e| lua_err(format!("{dir}: {e}")))?
+                .filter_map(Result::ok)
+                .map(|e| {
+                    let is_dir = e.path().is_dir();
+                    (!is_dir, e.file_name().to_string_lossy().into_owned())
+                })
+                .collect();
+            // folders first, then by name
+            entries.sort();
+            let out = lua.create_table()?;
+            for (file, name) in entries {
+                let t = lua.create_table()?;
+                t.set("name", name)?;
+                t.set("dir", !file)?;
+                out.push(t)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    fs.set(
+        "rename",
+        lua.create_function(|_, (from, to): (String, String)| {
+            let to_p = Path::new(&to);
+            // the same file under another case (a.txt -> A.txt on macOS),
+            // or `dir/` -> `dir`, is a rename, not a clash
+            let same = |a: &str, b: &Path| {
+                Path::new(a)
+                    .canonicalize()
+                    .ok()
+                    .zip(b.canonicalize().ok())
+                    .is_some_and(|(x, y)| x == y)
+            };
+            if from == to {
+                return Ok(());
+            }
+            if to_p.exists() && !same(&from, to_p) {
+                return Err(lua_err(format!("{to}: already exists")));
+            }
+            if let Some(parent) = to_p.parent() {
+                std::fs::create_dir_all(parent).map_err(lua_err)?;
+            }
+            std::fs::rename(&from, &to).map_err(|e| lua_err(format!("{from} -> {to}: {e}")))
+        })?,
+    )?;
+    fs.set(
+        "trash",
+        lua.create_function(|_, path: String| trash(Path::new(&path)).map_err(lua_err))?,
+    )?;
+    fs.set(
+        "mkdir",
+        lua.create_function(|_, path: String| {
+            std::fs::create_dir_all(&path).map_err(|e| lua_err(format!("{path}: {e}")))
+        })?,
+    )?;
+    fs.set(
+        "touch",
+        lua.create_function(|_, path: String| {
+            let p = Path::new(&path);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).map_err(lua_err)?;
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(p)
+                .map(|_| ())
+                .map_err(|e| lua_err(format!("{path}: {e}")))
+        })?,
+    )?;
+    fs.set(
+        "is_dir",
+        lua.create_function(|_, path: String| Ok(Path::new(&path).is_dir()))?,
+    )?;
+    fs.set(
+        "exists",
+        lua.create_function(|_, path: String| Ok(Path::new(&path).exists()))?,
+    )?;
+    orbit.set("fs", fs)?;
+
+    orbit.set(
+        "exec",
+        lua.create_function(|lua, (argv, opts): (Vec<String>, Option<Table>)| {
+            let (prog, rest) = argv
+                .split_first()
+                .ok_or_else(|| lua_err("exec: empty command"))?;
+            let mut cmd = std::process::Command::new(prog);
+            cmd.args(rest).stdin(std::process::Stdio::null());
+            if let Some(cwd) = opts.and_then(|o| o.get::<Option<String>>("cwd").ok().flatten()) {
+                cmd.current_dir(cwd);
+            }
+            let out = cmd.output().map_err(|e| lua_err(format!("{prog}: {e}")))?;
+            let t = lua.create_table()?;
+            t.set("code", out.status.code().unwrap_or(-1))?;
+            t.set("stdout", String::from_utf8_lossy(&out.stdout).into_owned())?;
+            t.set("stderr", String::from_utf8_lossy(&out.stderr).into_owned())?;
+            Ok(t)
+        })?,
+    )?;
+    Ok(())
+}
