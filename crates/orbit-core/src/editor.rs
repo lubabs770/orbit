@@ -395,8 +395,9 @@ pub struct Editor {
     pub options: Options,
     pub theme: crate::theme::Theme,
     pub should_quit: bool,
-    /// `:q` already warned about running processes.
-    pub quit_warned: bool,
+    /// The live process buffers `:q` last warned about; it warns again
+    /// when they change.
+    pub quit_warned: Vec<BufferId>,
     /// Last regex used by `select.regex`, for `n`.
     pub last_search: Option<String>,
     /// Insert mode was entered by append (`a`); leaving it shrinks back.
@@ -435,7 +436,7 @@ impl Editor {
             options: Options::default(),
             theme: crate::theme::Theme::terminal(None),
             should_quit: false,
-            quit_warned: false,
+            quit_warned: Vec::new(),
             last_search: None,
             insert_append: false,
             custom_modes: Default::default(),
@@ -622,6 +623,9 @@ impl Editor {
         let before = self.views[&view].selection.clone();
         let changed = !txn.changes.is_empty();
         let buf = self.buffers.get_mut(&buf_id).expect("buffer exists");
+        // a process transcript has no undo: output isn't yours to undo, and
+        // history would keep every line a server ever printed
+        let record = record && buf.kind.as_deref() != Some("process");
         if changed {
             let spans = txn.changes.edits(&buf.text);
             let inverse = txn.changes.invert(&buf.text);
@@ -676,7 +680,9 @@ impl Editor {
             syn.update(&buf.text, &spans);
         }
         // no window made this edit: undo keeps the cursor where it is
-        buf.history.record(txn.changes, inverse, None, None);
+        if buf.kind.as_deref() != Some("process") {
+            buf.history.record(txn.changes, inverse, None, None);
+        }
         buf.modified = buf.history.is_modified();
         buf.version += 1;
         self.events.push(EditorEvent::BufferChanged { buffer });
