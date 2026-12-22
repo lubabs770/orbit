@@ -16,9 +16,7 @@ pub struct Cli {
     pub mcp: Option<Vec<String>>,
 }
 
-pub const HELP: &str = "orbit — a modal editor you live in
-
-usage:
+pub const HELP: &str = "usage:
   orbit [--clean] [FILES..]   edit files (--clean skips your config)
   orbit ctl <...>             talk to a running orbit (orbit ctl --help)
   orbit mcp [--no-shell]      an MCP server for agents, driving the running orbit
