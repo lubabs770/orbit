@@ -44,5 +44,11 @@ local function position(view)
   return line .. ":" .. (chars + 1) .. " "
 end
 
+-- Shown only while the default theme is active: it is ugly on purpose.
+local function theme_hint()
+  if orbit.option.get("theme") ~= "pick-a-theme" then return "" end
+  return { text = " <space>t: pick a theme ", style = "ui.statusline.hint" }
+end
+
 orbit.statusline.left = { mode, name, branch }
-orbit.statusline.right = { position }
+orbit.statusline.right = { theme_hint, position }

@@ -280,7 +280,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
-            theme: "terminal".into(),
+            theme: "pick-a-theme".into(),
             theme_background: None,
             which_key: true,
             which_key_delay_ms: 400,

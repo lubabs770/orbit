@@ -4,7 +4,7 @@
 
 **What M1 is.** A working modal editor: Helix keys and selection model,
 multiple cursors, tree-sitter colours (Rust, Lua, Python, TOML, JSON,
-Markdown incl. code blocks), 37 themes including `terminal` (uses your
+Markdown incl. code blocks), 38 themes including `terminal` and the default `pick-a-theme` (uses your
 terminal's own colours), splits and nested floats, fuzzy file/buffer/theme
 pickers, which-key panel, cursor trail, mouse, system clipboard, an undo
 tree (`:earlier 10m`), Lua config and plugins, and a JSON-RPC socket with
@@ -24,8 +24,10 @@ Guide: docs/user-guide.md. Example plugins: examples/.
 
 **Waiting on you:**
 
-1. **Default theme.** Currently `terminal`. Pick any of the 37 (`<space>t`
-   previews them live).
+1. ~~Default theme~~ **resolved:** your call was a light, deliberately ugly
+   default so everyone picks their own. It's `pick-a-theme` (pale yellow,
+   hot pink, lime on purple), with a statusline hint `<space>t: pick a theme`
+   that disappears once another theme is chosen.
 2. **M2, the shell merge.** 8 decisions in
    docs/superpowers/specs/M2-proposal.md, each with my recommendation. The
    big three: `!` runs the line/selection as a command with output streamed
@@ -87,7 +89,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - Packaging (Homebrew/AUR/winget) after Sam tags a release
 
 ## Decisions taken for Sam (open items, sensible defaults)
-- Default shipped theme: `terminal` until Sam picks one.
+- Default theme: `pick-a-theme`, deliberately ugly (Sam, 2026-12-21).
 - M1 grammars statically linked (rust, lua, python, markdown, toml, json); dynamic runtime/grammars is a follow-up.
 - 36 Helix themes shipped; the remaining ~150 are a follow-up.
 - Lua picker backends cut from M1 (opus: per-keystroke sync Lua, undefined shape); nucleo + fzf only.

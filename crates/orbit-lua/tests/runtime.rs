@@ -53,3 +53,24 @@ fn broken_segment_shows_bang() {
     let (_, right) = rt.statusline(view);
     assert_eq!(right.last().unwrap().text, "!");
 }
+
+#[test]
+fn default_theme_shows_a_hint_until_changed() {
+    let rt = loaded("#[a|]#");
+    let view = rt.editor.borrow().focus;
+    let right = |rt: &Runtime| {
+        rt.statusline(view)
+            .1
+            .iter()
+            .map(|s| s.text.clone())
+            .collect::<String>()
+    };
+    assert!(
+        right(&rt).contains("<space>t: pick a theme"),
+        "{}",
+        right(&rt)
+    );
+    rt.exec("orbit.option.set('theme', 'onedark')", "t")
+        .unwrap();
+    assert!(!right(&rt).contains("pick a theme"), "{}", right(&rt));
+}

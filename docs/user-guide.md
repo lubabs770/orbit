@@ -137,6 +137,10 @@ Press `<space>` and wait: a panel lists what can follow. The delay is
 `<space>t` opens the theme picker with live preview; `<esc>` restores the
 previous theme. `:theme gruvbox` switches directly.
 
+The default theme, `pick-a-theme`, is a deliberately garish light theme,
+and the statusline nags until you change it: the point is that you choose.
+Put `orbit.option.set("theme", "<name>")` in `init.lua` to keep your pick.
+
 Orbit ships 36 themes ported from Helix, plus `terminal`, which uses your
 terminal's own 16 colours and background, so Orbit matches whatever your
 terminal is set to. Your own themes go in `~/.config/orbit/themes/` in
