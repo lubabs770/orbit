@@ -422,12 +422,14 @@ what is found and the command to install what isn't.
 | `<space>k` | the full messages on this line |
 | `:lsp-restart` | restart the servers |
 
-**Diagnostics** show as a sign in the gutter and an underline; errors also
-show their message at the end of the line. Change it:
+**Diagnostics** colour the line number (red for an error, yellow for a
+warning; with line numbers off, a letter `E W I H` marks the line) and
+underline the code; errors also show their message at the end of the line.
+Change it:
 
 ```lua
-orbit.option.set("diagnostics", "sign")    -- gutter sign only
-orbit.option.set("diagnostics", "default") -- sign + underline, errors at line end
+orbit.option.set("diagnostics", "sign")    -- the gutter only
+orbit.option.set("diagnostics", "default") -- gutter + underline, errors at line end
 orbit.option.set("diagnostics", "inline")  -- every message at its line end
 ```
 

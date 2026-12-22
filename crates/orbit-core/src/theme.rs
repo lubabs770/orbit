@@ -278,17 +278,23 @@ impl Theme {
     pub fn terminal(palette: Option<TermPalette>) -> Theme {
         use modifier::*;
         let i = Color::Indexed;
-        let selection = match palette {
+        // `n` parts background to `m` parts foreground, from the terminal's
+        // own colours when it told us them
+        let mix = |n: u16, m: u16, fallback: Option<Color>| match palette {
             Some(p) => {
-                let mix = |a: u8, b: u8| ((a as u16 * 4 + b as u16) / 5) as u8;
-                Color::Rgb(
-                    mix(p.bg.0, p.fg.0),
-                    mix(p.bg.1, p.fg.1),
-                    mix(p.bg.2, p.fg.2),
-                )
+                let f = |a: u8, b: u8| ((a as u16 * n + b as u16 * m) / (n + m)) as u8;
+                Some(Color::Rgb(
+                    f(p.bg.0, p.fg.0),
+                    f(p.bg.1, p.fg.1),
+                    f(p.bg.2, p.fg.2),
+                ))
             }
-            None => i(8),
+            None => fallback,
         };
+        let selection = mix(4, 1, Some(i(8))).unwrap();
+        // a strip a shade off the background, numbers halfway to the text
+        let gutter = mix(12, 1, None).map_or(Style::default(), Style::bg);
+        let linenr = Style::fg(mix(1, 1, Some(i(8))).unwrap());
         let entries: Vec<(&str, Style)> = vec![
             ("keyword", Style::fg(i(5))),
             ("function", Style::fg(i(4))),
@@ -313,7 +319,8 @@ impl Theme {
             ("ui.selection", Style::bg(selection)),
             ("ui.cursor", Style::default().with(REVERSED)),
             ("ui.cursor.primary", Style::default().with(REVERSED)),
-            ("ui.linenr", Style::fg(i(8))),
+            ("ui.gutter", gutter),
+            ("ui.linenr", linenr),
             ("ui.linenr.selected", Style::default().with(BOLD)),
             ("ui.statusline", Style::default().with(REVERSED)),
             ("ui.statusline.mode", Style::default().with(REVERSED | BOLD)),
@@ -373,6 +380,29 @@ impl Theme {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn terminal_theme_gutter_stands_apart_from_the_text() {
+        let p = TermPalette {
+            colors: [(0, 0, 0); 16],
+            fg: (230, 230, 230),
+            bg: (30, 30, 30),
+        };
+        let t = Theme::terminal(Some(p));
+        let gutter = t.get("ui.gutter").bg.expect("a gutter background");
+        assert!(
+            matches!(gutter, Color::Rgb(r, _, _) if r > 30 && r < 60),
+            "{gutter:?}"
+        );
+        let n = t.get("ui.linenr").fg.expect("number colour");
+        assert!(
+            matches!(n, Color::Rgb(r, _, _) if r > 100 && r < 160),
+            "{n:?}"
+        );
+        // unknown palette: no strip, the dim indexed colour
+        assert_eq!(Theme::terminal(None).get("ui.gutter").bg, None);
+    }
+
     use super::*;
 
     const SRC: &str = r##"

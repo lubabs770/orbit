@@ -293,4 +293,3 @@ fn real_clangd_smoke() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
-
