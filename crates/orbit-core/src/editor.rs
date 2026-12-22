@@ -73,6 +73,8 @@ pub struct Buffer {
     /// A running process writes to this buffer (`:q` asks first).
     pub live: bool,
     pub folds: Vec<crate::fold::Fold>,
+    /// A suggestion drawn dimmed at the cursor, never part of the text.
+    pub ghost: Option<Ghost>,
 }
 
 /// Ranges that follow the text as it changes, like selections do. Text
@@ -235,6 +237,15 @@ pub struct Prompt {
     pub hist: Option<usize>,
     /// What was typed before recalling, given back past the newest entry.
     pub draft: String,
+}
+
+/// Suggested text (AI ghost text, M5b): shown at `pos` while the buffer
+/// is still at `version`; `Tab` puts it in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ghost {
+    pub pos: usize,
+    pub text: String,
+    pub version: u64,
 }
 
 /// What the caller should do after a key.
@@ -496,6 +507,7 @@ impl Editor {
                 title: None,
                 live: false,
                 folds: Vec::new(),
+                ghost: None,
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -609,6 +621,10 @@ impl Editor {
             self.begin_group();
         } else if self.mode == Mode::Insert {
             self.end_group();
+            // a suggestion lives only while you type
+            for b in self.buffers.values_mut() {
+                b.ghost = None;
+            }
         }
         self.mode = mode;
         self.events.push(EditorEvent::ModeChanged {
@@ -1134,6 +1150,28 @@ impl Editor {
         };
         let args = rest.split_whitespace().map(String::from).collect();
         Ok((name.to_string(), args))
+    }
+
+    /// The focused buffer's suggestion, if it still applies: same text,
+    /// one cursor, sitting where it was asked for, in insert mode, with no
+    /// completion list, prompt or half-typed key sequence in the way.
+    pub fn ghost(&self) -> Option<&Ghost> {
+        let b = self.buffer();
+        let sel = self.selection();
+        let g = b.ghost.as_ref()?;
+        let here = sel.len() == 1 && sel.primary().cursor(b.text.slice(..)) == g.pos;
+        let clear = self.popup.is_none() && self.prompt.is_none() && self.pending_keys.is_empty();
+        (self.mode == Mode::Insert && g.version == b.version && here && clear).then_some(g)
+    }
+
+    /// Puts the suggestion in, as if typed; `false` if there is none.
+    pub fn accept_ghost(&mut self) -> bool {
+        let Some(text) = self.ghost().map(|g| g.text.clone()) else {
+            return false;
+        };
+        self.buffer_mut().ghost = None;
+        self.insert_text(&text);
+        true
     }
 
     /// Types text at every cursor (insert mode). Text goes in at the block

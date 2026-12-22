@@ -27,6 +27,8 @@ pub struct Provider {
     pub key_cmd: Option<String>,
     /// Anthropic server-side refusal fallback (`"default"`).
     pub fallbacks: Option<String>,
+    /// Anthropic `thinking.type`, e.g. `"disabled"` for fast ghost text.
+    pub thinking: Option<String>,
 }
 
 /// What a request is for.
@@ -42,6 +44,8 @@ pub enum Task<'a> {
     },
     /// Answer a question about `context` (a selection or the file).
     Ask { context: &'a str },
+    /// Complete the text between `prefix` and `suffix` (ghost text).
+    Ghost { prefix: &'a str, suffix: &'a str },
 }
 
 pub struct Request<'a> {
@@ -53,6 +57,9 @@ pub struct Request<'a> {
 
 const EDIT_SYSTEM: &str = "You edit code inside a text editor. Reply with only the new text, \
 exactly as it should appear in the file: no explanation, no markdown code fences.";
+const GHOST_SYSTEM: &str = "You are a code completion engine. Reply with only the text that \
+goes at <CURSOR>: usually the rest of the line, at most a few lines. No explanation, no code \
+fences, nothing repeated from before or after the cursor. Reply with nothing if unsure.";
 const ASK_SYSTEM: &str = "You answer questions about code inside a text editor. Be brief and \
 concrete; use markdown.";
 
@@ -86,6 +93,10 @@ fn content(r: &Request) -> (Vec<(String, bool)>, &'static str) {
             ],
             EDIT_SYSTEM,
         ),
+        Task::Ghost { prefix, suffix } => (
+            vec![(format!("{head}\n\n{prefix}<CURSOR>{suffix}"), false)],
+            GHOST_SYSTEM,
+        ),
         Task::Ask { context } => (
             vec![
                 (format!("{head}\n<code>\n{context}\n</code>"), true),
@@ -97,17 +108,43 @@ fn content(r: &Request) -> (Vec<(String, bool)>, &'static str) {
 }
 
 /// The JSON body for `p`'s wire format.
+/// Ghost text is a few lines at most: replies are capped here, whatever
+/// the provider's `max_tokens` (which is for edits and answers).
+const GHOST_TOKENS: u32 = 128;
+
 pub fn body(p: &Provider, r: &Request) -> Value {
-    let (blocks, system) = content(r);
-    if p.format == "openai" {
-        let text: Vec<String> = blocks.into_iter().map(|(t, _)| t).collect();
+    let ghost = matches!(r.task, Task::Ghost { .. });
+    let max_tokens = if ghost {
+        p.max_tokens.min(GHOST_TOKENS)
+    } else {
+        p.max_tokens
+    };
+    if let ("ollama", Task::Ghost { prefix, suffix }) = (p.format.as_str(), &r.task) {
+        // Ollama's own fill-in-the-middle: the model's template does it
         return json!({
+            "model": p.model,
+            "prompt": prefix,
+            "suffix": suffix,
+            "stream": false,
+            "options": {"num_predict": max_tokens, "temperature": 0},
+        });
+    }
+    let (blocks, system) = content(r);
+    if p.format != "anthropic" {
+        let text: Vec<String> = blocks.into_iter().map(|(t, _)| t).collect();
+        let mut b = json!({
             "model": p.model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": text.join("\n\n")},
             ],
         });
+        // only ghost text is capped: OpenAI's own field (max_tokens is
+        // refused by its reasoning models)
+        if ghost {
+            b["max_completion_tokens"] = json!(max_tokens);
+        }
+        return b;
     }
     let content: Vec<Value> = blocks
         .into_iter()
@@ -121,7 +158,7 @@ pub fn body(p: &Provider, r: &Request) -> Value {
         .collect();
     let mut b = json!({
         "model": p.model,
-        "max_tokens": p.max_tokens,
+        "max_tokens": max_tokens,
         "system": system,
         "messages": [{"role": "user", "content": content}],
     });
@@ -130,6 +167,9 @@ pub fn body(p: &Provider, r: &Request) -> Value {
     }
     if let Some(f) = &p.fallbacks {
         b["fallbacks"] = json!(f);
+    }
+    if let Some(t) = &p.thinking {
+        b["thinking"] = json!({ "type": t });
     }
     b
 }
@@ -166,8 +206,16 @@ pub enum Auth {
 /// appears on a command line.
 pub fn curl_config(p: &Provider, auth: &Auth, body: &Value) -> String {
     let mut headers = vec!["content-type: application/json".to_string()];
+    let base = p.url.trim_end_matches('/');
     let url = if p.format == "openai" {
-        format!("{}/chat/completions", p.url.trim_end_matches('/'))
+        format!("{base}/chat/completions")
+    } else if p.format == "ollama" {
+        // ghost text uses Ollama's own /api/generate (its body has a
+        // "prompt"); everything else its OpenAI-compatible chat
+        match body.get("prompt") {
+            Some(_) => format!("{base}/api/generate"),
+            None => format!("{base}/v1/chat/completions"),
+        }
     } else {
         headers.push("anthropic-version: 2023-06-01".into());
         if p.fallbacks.is_some() {
@@ -176,7 +224,7 @@ pub fn curl_config(p: &Provider, auth: &Auth, body: &Value) -> String {
         p.url.clone()
     };
     match auth {
-        Auth::Key(k) if p.format != "openai" => headers.push(format!("x-api-key: {k}")),
+        Auth::Key(k) if p.format == "anthropic" => headers.push(format!("x-api-key: {k}")),
         Auth::Key(k) | Auth::Bearer(k) => headers.push(format!("authorization: Bearer {k}")),
         Auth::None => {}
     }
@@ -311,13 +359,23 @@ pub fn parse_reply(format: &str, raw: &str) -> Result<(String, Usage), String> {
             .collect::<String>();
         format!("ai: not a JSON reply: {first}")
     })?;
-    if let Some(msg) = v["error"]["message"].as_str() {
+    if let Some(msg) = v["error"]["message"].as_str().or(v["error"].as_str()) {
         return Err(format!("ai: {msg}"));
     }
     let u = &v["usage"];
     let n = |k: &str| u[k].as_u64().unwrap_or(0);
     let model = v["model"].as_str().unwrap_or("").to_string();
-    if format == "openai" {
+    if let (true, Some(text)) = (format == "ollama", v["response"].as_str()) {
+        let usage = Usage {
+            model,
+            input: n_top(&v, "prompt_eval_count"),
+            output: n_top(&v, "eval_count"),
+            cut_off: v["done_reason"] == "length",
+            ..Default::default()
+        };
+        return Ok((text.to_string(), usage));
+    }
+    if format != "anthropic" {
         let text = v["choices"][0]["message"]["content"]
             .as_str()
             .ok_or("ai: reply has no text")?;
@@ -356,6 +414,10 @@ pub fn parse_reply(format: &str, raw: &str) -> Result<(String, Usage), String> {
     Ok((text, usage))
 }
 
+fn n_top(v: &Value, k: &str) -> u64 {
+    v[k].as_u64().unwrap_or(0)
+}
+
 /// Models wrap code in ``` fences despite being asked not to: unwrap a
 /// reply that is one fenced block.
 pub fn strip_fences(text: &str) -> String {
@@ -392,6 +454,7 @@ pub fn provider(rt: &Runtime, task: &str) -> Result<Provider, String> {
             key_env: p.get("key_env")?,
             key_cmd: p.get("key_cmd")?,
             fallbacks: p.get("fallbacks")?,
+            thinking: p.get("thinking")?,
         }))
     };
     let p = get()
@@ -530,6 +593,35 @@ mod tests {
         assert!(c.contains("url = \"http://h/v1/chat/completions\""));
         assert!(c.contains("authorization: Bearer k"));
         assert!(!curl_config(&o, &Auth::None, &json!({})).contains("authorization"));
+    }
+
+    #[test]
+    fn only_ghost_text_is_token_capped() {
+        let mut p = Provider {
+            format: "openai".into(),
+            ..anthropic()
+        };
+        let edit = Request {
+            instruction: "x",
+            path: "a.rs",
+            language: "rust",
+            task: Task::Rewrite { selection: "foo" },
+        };
+        let b = body(&p, &edit);
+        assert!(b.get("max_tokens").is_none() && b.get("max_completion_tokens").is_none());
+        let g = Request {
+            instruction: "",
+            path: "a.rs",
+            language: "rust",
+            task: Task::Ghost {
+                prefix: "a",
+                suffix: "b",
+            },
+        };
+        assert_eq!(body(&p, &g)["max_completion_tokens"], 128);
+        p.format = "anthropic".into();
+        assert_eq!(body(&p, &edit)["max_tokens"], 16000);
+        assert_eq!(body(&p, &g)["max_tokens"], 128);
     }
 
     #[test]

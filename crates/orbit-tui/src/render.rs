@@ -419,6 +419,26 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
         .push((id, Rect::new(tx, r.y, tw, r.height), v.scroll));
 
     let focused = id == ed.focus;
+    // AI ghost text: its line, how many chars after the cursor it goes
+    // before (closing brackets), and its lines with those chars after the
+    // last one, tabs expanded
+    let ghost = ed.ghost().filter(|_| focused).map(|g| {
+        let pos = g.pos.min(t.len_chars());
+        let line = t.char_to_line(pos);
+        let rest: String = t
+            .slice(pos..t.line_to_char(line) + t.line(line).len_chars())
+            .chars()
+            .filter(|c| *c != '\n' && *c != '\r')
+            .collect();
+        let tab = " ".repeat(opts.tab_width.max(1) as usize);
+        let mut lines: Vec<String> = g
+            .text
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r').replace('\t', &tab))
+            .collect();
+        lines.last_mut().expect("split gives one").push_str(&rest);
+        (line, rest.chars().count(), lines)
+    });
     let cursor_line = t.char_to_line(v.selection.primary().cursor(t).min(t.len_chars()));
     let ranges: Vec<(usize, usize, usize, bool)> = v
         .selection
@@ -617,8 +637,48 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                 }
             }
         }
-        // the message after the line
-        if let Some(d) = line_diag.filter(|d| {
+        // a suggestion: its first line after this one's text, the rest
+        // on rows of their own below
+        let ghost_here = ghost
+            .as_ref()
+            .filter(|(l, ..)| *l == line)
+            .map(|(_, back, g)| (*back, g));
+        let mut ghost_rows = 0;
+        if let Some((back, lines)) = ghost_here {
+            // drawn from the cursor, over the closers it goes before
+            let x = x - back;
+            let st = base.patch(style(
+                th.try_get("ui.virtual.ghost").unwrap_or(th.get("comment")),
+            ));
+            let row_g = row
+                + if opts.soft_wrap {
+                    (x / tw as usize) as u16
+                } else {
+                    0
+                };
+            let col = if opts.soft_wrap {
+                Some(x % tw as usize)
+            } else {
+                x.checked_sub(v.scroll.1)
+            };
+            if let (Some(c), true) = (col.filter(|c| *c < tw as usize), row_g < r.height) {
+                text(buf, tx + c as u16, r.y + row_g, tx + tw, &lines[0], st);
+            }
+            ghost_rows = (row_g - row) as usize + lines.len();
+            for (i, l) in lines.iter().enumerate().skip(1) {
+                let y = row_g + i as u16;
+                if y >= r.height {
+                    break;
+                }
+                let skip: String = l
+                    .chars()
+                    .skip(if opts.soft_wrap { 0 } else { v.scroll.1 })
+                    .collect();
+                text(buf, tx, r.y + y, tx + tw, &skip, st);
+            }
+        }
+        // the message after the line (unless a suggestion is there)
+        if let Some(d) = line_diag.filter(|_| ghost_here.is_none()).filter(|d| {
             diag_mode == "inline"
                 || (diag_mode == "default"
                     && d.severity == orbit_core::diagnostics::Severity::Error)
@@ -642,7 +702,7 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                     text(buf, tx + c as u16, r.y + row_m, tx + tw, msg, st);
                 }
             }
-        } else if opts.git_blame_inline && line == cursor_line && focused {
+        } else if opts.git_blame_inline && line == cursor_line && focused && ghost_here.is_none() {
             let current = b.blame_version == b.version;
             if let Some(blame) = b.blame.get(line).filter(|s| current && !s.is_empty()) {
                 if let Some(c) = (x + 3).checked_sub(v.scroll.1).filter(|c| *c < tw as usize) {
@@ -651,11 +711,12 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                 }
             }
         }
-        let used = if opts.soft_wrap {
+        let used = (if opts.soft_wrap {
             (x.max(1) - 1) / tw as usize + 1
         } else {
             1
-        };
+        })
+        .max(ghost_rows);
         // a closed fold: its first line, a count, then the line after it
         if let Some(last) = orbit_core::fold::span_from(&folds, line) {
             let note = format!("  ⋯ {} lines", last - line);
@@ -665,7 +726,8 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                 x.checked_sub(v.scroll.1)
             };
             let row_n = row + used as u16 - 1;
-            if let Some(c) = col.filter(|c| *c < tw as usize) {
+            // (not over a suggestion's last line)
+            if let Some(c) = col.filter(|c| *c < tw as usize && ghost_here.is_none()) {
                 let st = base.patch(style(th.get("comment")));
                 text(buf, tx + c as u16, r.y + row_n, tx + tw, &note, st);
             }
@@ -726,6 +788,51 @@ mod tests {
         assert_eq!(r[0].trim_end(), " 1 a");
         assert_eq!(r[1].trim_end(), " 2 b  ⋯ 2 lines");
         assert_eq!(r[2].trim_end(), " 5 e");
+    }
+
+    #[test]
+    fn ghost_text_shows_after_the_line_and_below_it() {
+        let mut ed = editor("fn a() {#[\n|]#}");
+        ed.mode = orbit_core::Mode::Insert;
+        let id = ed.buffer().id;
+        let version = ed.buffer().version;
+        ed.buffers.get_mut(&id).unwrap().ghost = Some(orbit_core::editor::Ghost {
+            pos: 8,
+            text: " x();\n  y();".into(),
+            version,
+        });
+        let r = rows(&render(&ed, 30, 5, None));
+        assert_eq!(r[0].trim_end(), " 1 fn a() { x();");
+        assert_eq!(r[1].trim_end(), "     y();");
+        assert_eq!(
+            r[2].trim_end(),
+            " 2 }",
+            "the suggestion is never part of the text"
+        );
+        // stale after an edit: gone
+        ed.insert_text("z");
+        let r = rows(&render(&ed, 30, 5, None));
+        assert_eq!(r[0].trim_end(), " 1 fn a() {z");
+    }
+
+    #[test]
+    fn ghost_text_expands_tabs_and_goes_before_closers() {
+        let mut ed = editor("f(#[)|]#\n");
+        ed.mode = orbit_core::Mode::Insert;
+        let id = ed.buffer().id;
+        let version = ed.buffer().version;
+        ed.buffers.get_mut(&id).unwrap().ghost = Some(orbit_core::editor::Ghost {
+            pos: 2,
+            text: "a,\r\n\tb".into(),
+            version,
+        });
+        let r = rows(&render(&ed, 30, 5, None));
+        assert_eq!(r[0].trim_end(), " 1 f(a,");
+        assert_eq!(
+            r[1].trim_end(),
+            "       b)",
+            "tab expanded, closer after the last line"
+        );
     }
 
     #[test]

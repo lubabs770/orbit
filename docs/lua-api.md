@@ -192,14 +192,20 @@ orbit.ai.providers.NAME = {
   max_tokens = 16000,
   key_env = "ANTHROPIC_API_KEY", key_cmd = "...",   -- else the `ant` sign-in (Anthropic)
   fallbacks = "default",    -- Anthropic server-side refusal fallback
+  thinking = "disabled",    -- Anthropic thinking.type (where the model allows it)
 }
+-- format = "ollama": ghost text uses /api/generate with `suffix` (native
+-- fill-in-the-middle); other features its OpenAI-compatible /v1 API
+orbit.ai.ghost = false                          -- suggestions while typing
+orbit.ai.ghost_delay_ms = 300
 orbit.ai.use = { edit = "claude", ask = "claude", ghost = "haiku" }
 orbit.ai.file_lines = 3000                      -- a cursor-only action's context
 orbit.ai.prices["model"] = { input, output, cache_read }  -- $ per million tokens
 orbit.ai_pending()                              -- requests still out
 ```
 Commands: `ai.edit` (`<space>i`, `:ai <instruction>`), `ai.ask` (`<space>I`,
-`:ai-ask`), `ai.log` (`:ai-log`).
+`:ai-ask`), `ai.log` (`:ai-log`), `ai.ghost` (`Alt-\` in insert mode). Theme
+scope for ghost text: `ui.virtual.ghost` (falls back to `comment`).
 
 ## Runbooks and folds
 ```lua
