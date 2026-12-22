@@ -87,6 +87,31 @@ struct Proc {
     history: Vec<String>,
     hist: Option<usize>,
     exited: bool,
+    /// Output wanted elsewhere (runbook sessions), in order.
+    captures: std::collections::VecDeque<Capture>,
+}
+
+/// Output to collect until a line ending in `sentinel`, then insert at
+/// `mark` in `target` (folded with the line above when longer than
+/// `fold_over` lines).
+struct Capture {
+    sentinel: String,
+    text: String,
+    target: BufferId,
+    mark: u64,
+    fold_over: usize,
+}
+
+/// Splits `text` at the first line ending in `sentinel`: (before, after).
+fn split_at_sentinel<'a>(text: &'a str, sentinel: &str) -> Option<(&'a str, &'a str)> {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if line.ends_with('\n') && line.trim_end().ends_with(sentinel) {
+            return Some((&text[..start], &text[start + line.len()..]));
+        }
+        start += line.len();
+    }
+    None
 }
 
 pub struct Procs {
@@ -521,6 +546,7 @@ impl Procs {
                 history: Vec::new(),
                 hist: None,
                 exited: false,
+                captures: Default::default(),
             },
         );
         Ok(buf)
@@ -637,6 +663,35 @@ impl Procs {
         Ok(())
     }
 
+    /// Collects `buf`'s next output up to a line ending in `sentinel` and
+    /// inserts it in the current buffer before line `line` (0-based).
+    pub fn capture(
+        &mut self,
+        ed: &mut Editor,
+        buf: BufferId,
+        sentinel: &str,
+        line: usize,
+        fold_over: usize,
+    ) -> Result<(), String> {
+        let p = self.procs.get_mut(&buf).ok_or("not a process buffer")?;
+        if p.exited {
+            return Err("the program has exited".into());
+        }
+        let target = ed.buffer_mut();
+        let at = target
+            .text
+            .line_to_char(line.min(target.text.len_lines() - 1));
+        let mark = target.marks.add(at, at);
+        p.captures.push_back(Capture {
+            sentinel: sentinel.to_string(),
+            text: String::new(),
+            target: target.id,
+            mark,
+            fold_over,
+        });
+        Ok(())
+    }
+
     /// Ctrl-c (`interrupt`) or Ctrl-d.
     pub fn control(&mut self, buf: BufferId, interrupt: bool) -> Result<(), String> {
         let p = self.procs.get_mut(&buf).ok_or("not a process buffer")?;
@@ -705,6 +760,17 @@ impl Procs {
                     }
                     let text = eat_echo(&mut p.echo, &text);
                     insert_output(ed, buf, p.mark, &text);
+                    let mut more = text;
+                    while let Some(c) = p.captures.front_mut() {
+                        c.text.push_str(&more);
+                        let Some((out, rest)) = split_at_sentinel(&c.text, &c.sentinel) else {
+                            break;
+                        };
+                        let (out, rest) = (out.to_string(), rest.to_string());
+                        let c = p.captures.pop_front().expect("front exists");
+                        deliver(ed, &c, &out);
+                        more = rest;
+                    }
                 }
                 Msg::Exit(buf, code) => {
                     let Some(p) = self.procs.get_mut(&buf) else {
@@ -734,6 +800,25 @@ impl Procs {
         // more waiting: come back after the redraw
         (self.wake)();
         any
+    }
+}
+
+/// Puts captured output in its place, folding it when long.
+fn deliver(ed: &mut Editor, c: &Capture, out: &str) {
+    let Some(b) = ed.buffers.get(&c.target) else {
+        return;
+    };
+    let Some((at, _)) = b.marks.get(c.mark) else {
+        return;
+    };
+    let txn = Transaction::change(&b.text, [(at, at, Some(out.to_string()))]);
+    ed.apply_to_buffer(c.target, txn);
+    let b = ed.buffers.get_mut(&c.target).expect("exists");
+    b.marks.remove(c.mark);
+    let first = b.text.char_to_line(at);
+    let last = b.text.char_to_line(at + out.chars().count());
+    if last - first > c.fold_over && first > 0 {
+        b.add_fold(first - 1, last, true);
     }
 }
 
@@ -886,6 +971,23 @@ pub fn lua_api(rt: &Runtime, procs: &Rc<RefCell<Procs>>) -> mlua::Result<()> {
             r.map_err(mlua::Error::runtime)
         })?,
     )?;
+    let (ed, p) = (Rc::downgrade(&rt.editor), procs.clone());
+    t.set(
+        "capture",
+        lua.create_function(
+            move |_, (buf, sentinel, line, fold_over): (BufferId, String, usize, Option<usize>)| {
+                let ed = ed.upgrade().ok_or_else(gone)?;
+                let r = p.borrow_mut().capture(
+                    &mut ed.borrow_mut(),
+                    buf,
+                    &sentinel,
+                    line.saturating_sub(1),
+                    fold_over.unwrap_or(usize::MAX),
+                );
+                r.map_err(mlua::Error::runtime)
+            },
+        )?,
+    )?;
     let p = procs.clone();
     t.set(
         "list",
@@ -934,6 +1036,20 @@ mod tests {
         let mut echo = "ls\n".to_string();
         assert_eq!(eat_echo(&mut echo, "error\n"), "error\n");
         assert!(echo.is_empty(), "a mismatch stops looking");
+    }
+
+    #[test]
+    fn sentinel_splits_on_a_whole_line() {
+        assert_eq!(
+            split_at_sentinel("a\nb\n<<s>>\nrest", "<<s>>"),
+            Some(("a\nb\n", "rest"))
+        );
+        assert_eq!(
+            split_at_sentinel("a\n<<s>>", "<<s>>"),
+            None,
+            "wait for the newline"
+        );
+        assert_eq!(split_at_sentinel("x <<s>>\n", "<<s>>"), Some(("", "")));
     }
 
     #[test]

@@ -614,6 +614,32 @@ impl UserData for BufferHandle {
         methods.add_method("language", |_, this, ()| {
             this.with(|e| Ok(e.buffers[&this.id].syntax.as_ref().map(|s| s.lang.name())))
         });
+        // folds: lines are 1-based
+        methods.add_method(
+            "fold",
+            |_, this, (first, last, closed): (usize, usize, Option<bool>)| {
+                this.with(|e| {
+                    let b = e.buffers.get_mut(&this.id).expect("buffer exists");
+                    let ok = first >= 1
+                        && b.add_fold(first - 1, last.saturating_sub(1), closed.unwrap_or(true))
+                            .is_some();
+                    Ok(ok)
+                })
+            },
+        );
+        methods.add_method("folds", |lua, this, ()| {
+            this.with(|e| {
+                let out = lua.create_table()?;
+                for (a, b, closed) in e.buffers[&this.id].fold_lines() {
+                    let t = lua.create_table()?;
+                    t.set("first", a + 1)?;
+                    t.set("last", b + 1)?;
+                    t.set("closed", closed)?;
+                    out.push(t)?;
+                }
+                Ok(out)
+            })
+        });
         methods.add_method("modified", |_, this, ()| {
             this.with(|e| Ok(e.buffers[&this.id].modified))
         });

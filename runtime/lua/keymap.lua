@@ -62,6 +62,9 @@ local normal = {
   -- M3b: git
   ["]g"] = "git.next_hunk", ["[g"] = "git.prev_hunk",
   ["<space>gb"] = "git.blame_line", ["<space>gr"] = "git.reset_hunk",
+  -- M4: folds
+  zf = "fold.create", zo = "fold.open", zc = "fold.close", za = "fold.toggle",
+  zR = "fold.open_all", zM = "fold.close_all",
 }
 
 for keys, cmd in pairs(normal) do
@@ -77,6 +80,7 @@ group("normal", "<C-w>", "window")
 group("normal", "]", "next")
 group("normal", "[", "previous")
 group("normal", "<space>g", "git")
+group("normal", "z", "fold")
 
 local insert = {
   ["<esc>"] = "mode.normal", ["<ret>"] = "insert.newline",
