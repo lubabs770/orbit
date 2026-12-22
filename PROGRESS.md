@@ -121,6 +121,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - packaging/: packaging guide + Homebrew formula template (unpublished)
 
 ## Doing
+- 2026-12-22: repo made public (Sam). Docs site (mdBook from docs/, `.github/workflows/docs.yml`) at https://lubabs770.github.io/orbit/. v0.4.0 (M1–M4) tagged from main; `release.yml` builds the binaries.
 - M5 (AI): decided 2026-12-22 (decision log in docs/superpowers/specs/M5-proposal.md; all as recommended except 6: a real selection sends only itself). Building M5a (providers, keys, `<space>i`) on branch m5a; M5b and M5c stack on it.
 
 ## Next (follow-ups, none blocking)

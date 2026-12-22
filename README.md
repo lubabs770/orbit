@@ -4,8 +4,12 @@ A modal terminal text editor where the shell and the buffer merge. Helix-style
 selection → action with multiple cursors, Emacs-style hackability in Lua, and
 agent-native state over a local socket.
 
-Status: **Milestone 1 (core editor)**. Design:
+**Docs: <https://lubabs770.github.io/orbit/>** · Downloads:
+[releases](https://github.com/lubabs770/orbit/releases) · Design:
 [docs/superpowers/specs/2026-12-21-orbit-design.md](docs/superpowers/specs/2026-12-21-orbit-design.md).
+
+Status: v0.4.0 (milestones 1–4: core editor, shell, language servers and
+git, process buffers and runbooks). AI (milestone 5) is in review.
 
 ## Install from source
 
