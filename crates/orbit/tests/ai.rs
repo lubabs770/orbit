@@ -213,7 +213,7 @@ fn openai_format_and_ask_into_the_ai_buffer() {
         .unwrap();
     assert_eq!(
         ai.text.to_string(),
-        "## what does this do\n\nIt adds.",
+        "## what does this do\n\nIt adds.\n",
         "{}",
         msg(&a)
     );
@@ -233,4 +233,65 @@ fn openai_format_and_ask_into_the_ai_buffer() {
         .to_lowercase()
         .contains("authorization: bearer sk-test"));
     assert!(body.contains("fn add"));
+}
+
+#[test]
+fn line_selections_and_column_zero_keep_their_line_breaks() {
+    let (port, _) = stub(|_| {
+        r#"{"content":[{"type":"text","text":"NEW"}],"stop_reason":"end_turn","usage":{}}"#.into()
+    });
+    let a = app(port, "anthropic");
+    load(&a, "foo\nbar\n");
+    feed(&a, "x<space>iupper<ret>");
+    settle(&a);
+    assert_eq!(text(&a), "NEW\nbar\n", "{}", msg(&a));
+    // a cursor at the start of a non-empty line: the reply gets its own line
+    feed(&a, "<esc>gg<space>icomment<ret>");
+    settle(&a);
+    assert_eq!(text(&a), "NEW\nNEW\nbar\n", "{}", msg(&a));
+}
+
+#[test]
+fn crlf_files_stay_crlf() {
+    let (port, _) = stub(|_| {
+        r#"{"content":[{"type":"text","text":"A\nB\n"}],"stop_reason":"end_turn","usage":{}}"#
+            .into()
+    });
+    let a = app(port, "anthropic");
+    load(&a, "foo\r\nbar\r\n");
+    feed(&a, "x<space>itwo lines<ret>");
+    settle(&a);
+    assert_eq!(text(&a), "A\r\nB\r\nbar\r\n", "{}", msg(&a));
+}
+
+#[test]
+fn a_key_with_a_line_break_is_refused() {
+    let (port, seen) = stub(upper);
+    let a = app(port, "anthropic");
+    a.rt.exec(
+        r#"orbit.ai.providers.test.key_cmd = "printf 'sk-a\\nX-Evil: 1'""#,
+        "=t",
+    )
+    .unwrap();
+    load(&a, "let foo = 1;\n");
+    feed(&a, "we<space>iupper<ret>");
+    settle(&a);
+    assert!(msg(&a).contains("line break"), "{}", msg(&a));
+    assert!(!msg(&a).contains("sk-a"), "the error never shows the key");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn cancel_from_the_source_buffer_stops_an_ask() {
+    let (port, _) = stub(|b| {
+        std::thread::sleep(Duration::from_secs(3));
+        upper(b)
+    });
+    let a = app(port, "anthropic");
+    load(&a, "fn x() {}\n");
+    feed(&a, "<space>Iwhy<ret>");
+    assert_eq!(a.rt.eval_json("orbit.ai_pending()").unwrap(), 1);
+    a.rt.dispatch("shell.cancel", &vec![], None).unwrap();
+    settle(&a);
+    assert_eq!(a.rt.eval_json("orbit.ai_pending()").unwrap(), 0);
 }

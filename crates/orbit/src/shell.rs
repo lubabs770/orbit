@@ -129,6 +129,8 @@ struct Batch {
     command: String,
     /// AI replies: stdout is a JSON reply in this wire format (M5a).
     ai: Option<String>,
+    /// An AI answer for `*ai*` (kept as written), not an edit.
+    ask: bool,
 }
 
 #[derive(Default)]
@@ -285,7 +287,12 @@ pub fn run(
             let ids: Vec<JobId> = sh
                 .targets
                 .iter()
-                .filter(|(_, (b, _))| *b == buf || Some(*b) == run_buf)
+                .filter(|(_, (b, t))| {
+                    // AI requests are cancelled from any buffer
+                    let ai = matches!(t, Target::Collect { batch, .. }
+                        if sh.batches.get(batch).is_some_and(|bt| bt.ai.is_some()));
+                    *b == buf || Some(*b) == run_buf || ai
+                })
                 .map(|(id, _)| *id)
                 .collect();
             for id in &ids {
@@ -601,6 +608,7 @@ fn start_batch(
         Batch {
             buf,
             slots,
+            ask: ai.as_deref().is_some_and(|_| command.starts_with("ai ask")),
             command,
             ai,
         },
@@ -687,6 +695,7 @@ fn ai_start(
         .to_string();
     let text = b.text.clone();
     let ranges: Vec<(usize, usize)> = ed.selection().iter().map(|r| (r.from(), r.to())).collect();
+    let primary = ed.selection().primary().from();
     // a cursor is a one-char range: anything longer is a real selection
     let real = |(s, e): (usize, usize)| e > s + 1;
     // the whole file, or `max_lines` around `pos` when it's longer
@@ -695,11 +704,16 @@ fn ai_start(
         if n <= max_lines {
             return text.to_string();
         }
+        // 200 lines around the cursor, labelled so line numbers still mean
+        // something
         let line = text.char_to_line(pos);
-        let half = max_lines.min(400) / 2;
-        let (a, z) = (line.saturating_sub(half), (line + half).min(n));
-        text.slice(text.line_to_char(a)..text.line_to_char(z))
-            .to_string()
+        let (a, z) = (line.saturating_sub(100), (line + 100).min(n));
+        format!(
+            "[lines {}-{} of {n}]\n{}",
+            a + 1,
+            z,
+            text.slice(text.line_to_char(a)..text.line_to_char(z))
+        )
     };
     let mut jobs: Vec<(String, (usize, usize), bool)> = Vec::new();
     let (target, label) = if ask {
@@ -709,7 +723,7 @@ fn ai_start(
             .map(|(s, e)| text.slice(*s..*e).to_string())
             .collect();
         let context = if sel.is_empty() {
-            around(ranges[0].0)
+            around(primary)
         } else {
             sel.join("\n...\n")
         };
@@ -746,6 +760,9 @@ fn ai_start(
         let sep = if end == 0 { "" } else { "\n" };
         let head = format!("{sep}## {instruction}\n\n");
         ed.apply_to_buffer(out, Transaction::change(&doc, [(end, end, Some(head))]));
+        let b = ed.buffers.get_mut(&out).expect("exists");
+        b.history.mark_saved();
+        b.modified = false;
         let end = ed.buffers[&out].text.len_chars();
         jobs[0].1 = (end, end);
         (out, format!("ai ask: {instruction}"))
@@ -776,18 +793,33 @@ fn ai_start(
                         line_no: line_no + 1,
                     },
                 };
-                (body(&p, &r).to_string(), (s, s), s != ls)
+                // at the start of a non-empty line the reply goes on its own line
+                (body(&p, &r).to_string(), (s, s), s != ls || le == ls)
             };
             jobs.push((json, range, trim));
         }
         (src, format!("ai: {instruction}"))
     };
+    if let Some((json, ..)) = jobs.iter().find(|(j, ..)| j.len() > crate::ai::MAX_BODY) {
+        return Err(format!(
+            "ai: request too big ({} MiB, limit 8): select less",
+            json.len() >> 20
+        ));
+    }
     let mut slots = Vec::new();
     let mut specs = Vec::new();
     for (json, (s, e), trim) in jobs {
+        // ponytail: the log keeps the first 20k chars of each body; bigger
+        // files would make it megabytes per action
+        let shown: String = json.chars().take(20_000).collect();
+        let more = if shown.len() < json.len() {
+            format!(" … ({} bytes)", json.len())
+        } else {
+            String::new()
+        };
         crate::ai::log(
             &mut ed,
-            &format!("── {} / {} ({}): {json}", p.name, p.model, label),
+            &format!("── {} / {} ({}): {shown}{more}", p.name, p.model, label),
         );
         let value: serde_json::Value = serde_json::from_str(&json).expect("we made it");
         slots.push(Slot {
@@ -798,7 +830,7 @@ fn ai_start(
             trim,
         });
         specs.push(Spec {
-            command: "curl -sS -K -".into(),
+            command: crate::ai::CURL.into(),
             cwd: Some(cwd.clone()),
             stdin: Some(curl_config(&p, &auth, &value)),
         });
@@ -874,7 +906,7 @@ pub fn ai_ghost(rt: &Runtime, shell: &RefCell<Shell>, asked: bool) -> Result<(),
         sh.jobs.kill(old);
     }
     let id = sh.jobs.spawn(Spec {
-        command: "curl -sS -K -".into(),
+        command: crate::ai::CURL.into(),
         cwd: Some(cwd),
         stdin: Some(crate::ai::curl_config(&p, &auth, &body)),
     });
@@ -1415,7 +1447,7 @@ impl App {
                 match reply {
                     Ok((text, usage)) => {
                         crate::ai::log(&mut ed, &format!("   ghost: {}", usage.note(&self.rt)));
-                        let text = text.trim_end().to_string();
+                        let text = crate::ai::strip_fences(&text).trim_end().to_string();
                         if let Some(b) = ed.buffers.get_mut(&buf).filter(|b| b.version == version) {
                             b.ghost = (!text.is_empty()).then_some(orbit_core::editor::Ghost {
                                 pos,
@@ -1462,6 +1494,7 @@ impl App {
                 return;
             };
             let doc = b.text.clone();
+            let crlf = doc.len_lines() > 1 && doc.line(0).to_string().ends_with("\r\n");
             let mut changes = Vec::new();
             for s in &bt.slots {
                 let Some((from, to)) = ed.buffers[&bt.buf].marks.get(s.mark) else {
@@ -1474,7 +1507,19 @@ impl App {
                             match crate::ai::parse_reply(format, &out) {
                                 Ok((text, usage)) => {
                                     notes.push(usage.note(&self.rt));
-                                    out = text;
+                                    out = if bt.ask {
+                                        text
+                                    } else {
+                                        crate::ai::strip_fences(&text)
+                                    };
+                                    out = out.replace("\r\n", "\n");
+                                    // a selection that ended a line still ends one
+                                    if !s.trim && !out.ends_with('\n') {
+                                        out.push('\n');
+                                    }
+                                    if crlf {
+                                        out = out.replace('\n', "\r\n");
+                                    }
                                 }
                                 Err(e) => {
                                     failed.push(e);
@@ -1484,6 +1529,9 @@ impl App {
                         }
                         if s.trim && out.ends_with('\n') {
                             out.pop();
+                            if crlf && out.ends_with('\r') {
+                                out.pop();
+                            }
                         }
                         changes.push((from, to, Some(out)));
                         if let Some(l) = s.err.lines().next() {
@@ -1511,10 +1559,10 @@ impl App {
         });
         let mut ed = self.rt.editor.borrow_mut();
         if bt.ai.is_some() {
-            let log = match failed.is_empty() {
-                true => format!("   reply: {}", notes.join("; ")),
-                false => format!("   failed: {}", failed.join("; ")),
-            };
+            let mut log = format!("   reply: {}", notes.join("; "));
+            if !failed.is_empty() {
+                log.push_str(&format!("\n   failed: {}", failed.join("; ")));
+            }
             crate::ai::log(&mut ed, &log);
             if let Some(b) = ed
                 .buffers
