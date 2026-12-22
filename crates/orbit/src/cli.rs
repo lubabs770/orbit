@@ -12,6 +12,8 @@ pub struct Cli {
     pub files: Vec<PathBuf>,
     /// `orbit ctl ...` arguments, if that's what was run.
     pub ctl: Option<Vec<String>>,
+    /// `orbit mcp ...` arguments.
+    pub mcp: Option<Vec<String>>,
 }
 
 pub const HELP: &str = "orbit — a modal editor you live in
@@ -19,6 +21,7 @@ pub const HELP: &str = "orbit — a modal editor you live in
 usage:
   orbit [--clean] [FILES..]   edit files (--clean skips your config)
   orbit ctl <...>             talk to a running orbit (orbit ctl --help)
+  orbit mcp [--no-shell]      an MCP server for agents, driving the running orbit
   orbit --health              which language servers and formatters are installed
   orbit --version | --help";
 
@@ -26,6 +29,10 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
     let mut cli = Cli::default();
     if args.first().map(String::as_str) == Some("ctl") {
         cli.ctl = Some(args[1..].to_vec());
+        return Ok(cli);
+    }
+    if args.first().map(String::as_str) == Some("mcp") {
+        cli.mcp = Some(args[1..].to_vec());
         return Ok(cli);
     }
     let mut only_files = false;
