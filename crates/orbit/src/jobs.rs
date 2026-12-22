@@ -267,8 +267,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stdin_is_fed_and_cap_queues() {
-        let mut j = Jobs::default();
-        j.max = 1;
+        let mut j = Jobs {
+            max: 1,
+            ..Default::default()
+        };
         j.spawn(Spec {
             command: "tr a-z A-Z".into(),
             cwd: None,
