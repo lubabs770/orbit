@@ -160,7 +160,7 @@ fn a_rerun_while_running_leaves_nothing_behind() {
 fn an_error_in_a_session_block_keeps_the_session() {
     let a = app("```sh session\nif then\n```\n```sh session\nprintf second\n```\n");
     feed(&a, "j<space>r");
-    wait_text(&a, "syntax error");
+    wait_text(&a, "yntax error"); // bash: "syntax error", dash: "Syntax error"
     feed(&a, "/printf<ret><space>r");
     wait_text(&a, "~~~output\nsecond\n~~~");
 }
