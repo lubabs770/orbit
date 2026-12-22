@@ -96,7 +96,9 @@ orbit.option.set("theme", "onedark")
 orbit.option.get("which_key_delay_ms")   -- 400
 ```
 `theme`, `theme_background` (`"terminal"` or a colour), `which_key`,
-`which_key_delay_ms`, `line_numbers` (`"absolute" "relative" "off"`),
+`which_key_delay_ms`, `panel_max_height` (rows for the which-key and
+completion panel, 12), `output_split` (`"below" "right"`: where command
+output and `:term` open), `zoxide` (look up folder names with zoxide, on), `line_numbers` (`"absolute" "relative" "off"`),
 `soft_wrap`, `buffer_tabs`, `picker_backend` (`"nucleo" "fzf"`), `cursor_trail`, `cursor_trail_len`, `cursor_trail_ms`,
 `mouse`, `tab_width`, `scrolloff`, `shell_output` (`"inline" "buffer"
 "buffer-background" "replace"`), `shell_stream`, `diagnostics` (`"sign" "default" "inline"`),

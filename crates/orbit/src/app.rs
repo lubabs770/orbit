@@ -47,7 +47,10 @@ pub struct App {
 const HOST_COMMANDS: &[(&str, &str)] = &[
     ("picker.files", "pick a file"),
     ("picker.buffers", "pick a buffer"),
-    ("picker.themes", "pick a theme (live preview)"),
+    (
+        "picker.themes",
+        "theme preview (try themes in this session; set one in init.lua to keep it)",
+    ),
     ("theme.set", "set the theme: theme.set <name>"),
     ("lua.eval", "run Lua: lua.eval <code>"),
     ("lua.source", "run a Lua file: lua.source <path>"),
@@ -113,6 +116,8 @@ impl App {
             ed.commands
                 .define(name, desc, Handler::Host(name.to_string()));
         }
+        // --clean leaves your zoxide database alone too
+        ed.options.zoxide = !opts.clean;
         let rt = Runtime::new(Rc::new(RefCell::new(ed))).map_err(|e| e.to_string())?;
         let mut theme_dirs = Vec::new();
         if let (false, Some(c)) = (opts.clean, &opts.config_dir) {
@@ -314,6 +319,7 @@ impl App {
                     KeyCode::Char('n') if ctrl => crate::lsp::move_completion(rt, lsp, 1),
                     KeyCode::Up => crate::lsp::move_completion(rt, lsp, -1),
                     KeyCode::Char('p') if ctrl => crate::lsp::move_completion(rt, lsp, -1),
+                    KeyCode::Tab if key.mods.shift => crate::lsp::move_completion(rt, lsp, -1),
                     KeyCode::Tab => crate::lsp::accept_completion(rt, lsp),
                     KeyCode::Char('y') if ctrl => crate::lsp::accept_completion(rt, lsp),
                     // Enter is a newline unless you picked an item
@@ -542,6 +548,7 @@ impl App {
                 return;
             }
             KeyCode::Up => p.move_selection(-1),
+            KeyCode::Tab if key.mods.shift => p.move_selection(-1),
             KeyCode::Down | KeyCode::Tab => p.move_selection(1),
             KeyCode::Char('p') if ctrl => p.move_selection(-1),
             KeyCode::Char('n') if ctrl => p.move_selection(1),
@@ -811,7 +818,7 @@ mod tests {
     #[test]
     fn default_keymap_and_theme_load() {
         let app = app();
-        assert_eq!(app.rt.editor.borrow().theme.name, "pick-a-theme");
+        assert_eq!(app.rt.editor.borrow().theme.name, "alfalfa");
         feed(&app, "<space>t");
         assert!(
             app.host.borrow().picker.is_some(),
@@ -828,7 +835,19 @@ mod tests {
         feed(&app, "gruv");
         assert_eq!(app.rt.editor.borrow().theme.name, "gruvbox", "live preview");
         feed(&app, "<esc>");
-        assert_eq!(app.rt.editor.borrow().theme.name, "pick-a-theme");
+        assert_eq!(app.rt.editor.borrow().theme.name, "alfalfa");
+    }
+
+    #[test]
+    fn shift_tab_moves_back_up_the_picker() {
+        let app = app();
+        feed(&app, "<space>t");
+        let sel = || app.host.borrow().picker.as_ref().unwrap().selected;
+        let start = sel();
+        feed(&app, "<tab><tab>");
+        assert_eq!(sel(), start + 2);
+        feed(&app, "<S-tab>");
+        assert_eq!(sel(), start + 1);
     }
 
     #[test]

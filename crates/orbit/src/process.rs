@@ -475,7 +475,7 @@ impl Procs {
         let s = spawn(&command, &cwd)?;
         let buf = ed.new_buffer(Rope::new(), None);
         let back = ed.focus;
-        ed.run_native("window.split_v", &vec![])?;
+        ed.split_for_output()?;
         ed.show_buffer(buf);
         if !focus {
             ed.focus = back;

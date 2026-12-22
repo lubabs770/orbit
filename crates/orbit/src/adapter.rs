@@ -132,6 +132,12 @@ pub fn open(
         .find(|(_, l)| l.adapter == adapter && l.arg == arg)
         .map(|(b, _)| *b);
     let c = ctx(rt, adapter, arg, existing)?;
+    if adapter == "dir" && rt.editor.borrow().options.zoxide {
+        let d = Path::new(arg);
+        if d.is_absolute() && d.is_dir() {
+            crate::zoxide::add(d);
+        }
+    }
     let list: Function = spec
         .get("list")
         .map_err(|_| format!("adapter {adapter} has no list function"))?;
@@ -354,13 +360,53 @@ fn absolute(p: &str) -> PathBuf {
 
 /// Opens `path`: a folder as a listing, anything else as a file.
 pub fn open_path(rt: &Runtime, adapters: &RefCell<Adapters>, path: &str) -> Result<(), String> {
-    let abs = absolute(path);
+    let mut abs = absolute(path);
+    // a bare name that isn't there (no `.`, `/` or `~`: `:e ./notes` makes
+    // a new file) may be a folder zoxide knows
+    let bare = !path.contains(['.', '/', '\\', '~']);
+    if bare && !abs.exists() && rt.editor.borrow().options.zoxide {
+        if let Some(d) = crate::zoxide::query(path) {
+            abs = d;
+        }
+    }
     if abs.is_dir() {
         return open(rt, adapters, "dir", &abs.display().to_string(), None).map(|_| ());
+    }
+    if let Some(text) = abs
+        .is_file()
+        .then(|| crate::picture::describe(&abs))
+        .flatten()
+    {
+        open_binary(rt, &abs, &text);
+        return Ok(());
     }
     rt.editor
         .borrow_mut()
         .run_builtin("file.open", &vec![path.to_string()])
+}
+
+/// A file that isn't text: its description in a buffer with no path (so
+/// `:w` can never write over it), the cursor on the line that opens it.
+fn open_binary(rt: &Runtime, path: &Path, text: &str) {
+    let title = path.display().to_string();
+    let mut ed = rt.editor.borrow_mut();
+    let existing = ed
+        .buffers
+        .values()
+        .find(|b| b.kind.as_deref() == Some("binary") && b.title.as_deref() == Some(&title))
+        .map(|b| b.id);
+    let id = existing.unwrap_or_else(|| {
+        let id = ed.new_buffer(Rope::from(text), None);
+        let b = ed.buffers.get_mut(&id).expect("just made");
+        b.kind = Some("binary".into());
+        b.title = Some(title);
+        b.cwd = path.parent().map(Path::to_path_buf);
+        id
+    });
+    ed.show_buffer(id);
+    let last = ed.text().len_lines().saturating_sub(2);
+    let pos = ed.text().line_to_char(last);
+    ed.set_selection(Selection::point(pos));
 }
 
 /// Runs a host command from this module; `None` if `name` isn't ours.

@@ -129,7 +129,7 @@ undone work: it is kept as a branch.
 | --- | --- |
 | `<space>f` | file picker (fuzzy; respects `.gitignore`) |
 | `<space>b` | buffer picker |
-| `:e path` | open a file |
+| `:e path` | open a file (a picture or other non-text file shows what it is, and a line that opens it in your viewer with `<A-!>`) |
 | `:w`, `:w path` | save, save as |
 | `:bn :bp :bc` | next, previous, close buffer |
 | `:vs`, `:sp` | split vertically, horizontally |
@@ -149,19 +149,24 @@ open, `<esc>` to cancel. To use your own `fzf` for matching, set
 
 Every key runs a named command, and `:` accepts any command name, so
 `:move.down` works like `j`. `orbit ctl commands` lists them all.
-`Tab` completes the command name, or the path after `:e`, `:w`, `:cd` and
-`:source`; with several matches it fills in what they share, then steps
-through them (`Shift-Tab` goes back), listed in the panel below.
+As you type, the panel lists the commands that match, or the files and
+folders after `:e`, `:w`, `:cd` and `:source`. `Tab` and `Shift-Tab` (or
+the arrow keys) move through the list and put the highlighted entry in;
+a single match goes straight in, and a folder then lists what's inside.
+`panel_max_height` (12 rows by default) caps how tall the panel gets.
+
+`Shift-Tab` goes the other way wherever `Tab` moves through a list (the
+`:` list, pickers, the completion menu); in insert mode it unindents.
 
 Press `<space>` and wait: a panel lists what can follow. The delay is
 `which_key_delay_ms` (400 by default); `which_key = false` turns it off.
 
 ## 8. Themes
 
-`<space>t` opens the theme picker with live preview; `<esc>` restores the
-previous theme. `:theme gruvbox` switches directly.
+`<space>t` opens the theme preview: moving through the list changes the
+look for this session only, and `<esc>` restores the previous theme. `:theme gruvbox` switches directly.
 
-The default theme, `pick-a-theme`, is a deliberately garish light theme,
+The default theme, `alfalfa`, is a deliberately garish light theme,
 and the statusline nags until you change it: the point is that you choose.
 Put `orbit.option.set("theme", "<name>")` in `init.lua` to keep your pick.
 
@@ -246,6 +251,14 @@ The shell and the buffer are one thing. Type a command on a line, press
 
 Every buffer has its own working folder: its file's folder, until you
 change it with `:cd`, or by running a line that is just `cd somewhere`.
+If [zoxide](https://github.com/ajeetdsouza/zoxide) is installed, a name
+that isn't a folder is looked up there (`:cd orbit` goes to your most-used
+match, as `z orbit` would), and so is a bare name after `:e` that doesn't
+exist (`:e ./notes` still makes a new file). Folders you visit in Orbit
+are added to zoxide. `zoxide = false` turns this off.
+
+Output and `:term` open below the buffer you're in;
+`orbit.option.set("output_split", "right")` puts them beside it.
 
 With several selections, each one gets its own process, all running at
 once (at most one per CPU core; the rest wait their turn).

@@ -145,7 +145,7 @@ impl Buffer {
     /// Unsaved text that `:q` and closing should protect (a process
     /// transcript never counts).
     pub fn unsaved(&self) -> bool {
-        self.modified && !matches!(self.kind.as_deref(), Some("process" | "agent"))
+        self.modified && !matches!(self.kind.as_deref(), Some("process" | "agent" | "binary"))
     }
 }
 
@@ -412,6 +412,12 @@ pub struct Options {
     pub theme_background: Option<String>,
     pub which_key: bool,
     pub which_key_delay_ms: u64,
+    /// The most rows the which-key and completion panel may take.
+    pub panel_max_height: u16,
+    /// Where command output and process buffers open: "below" or "right".
+    pub output_split: String,
+    /// Folder names that aren't real paths are looked up with zoxide.
+    pub zoxide: bool,
     pub line_numbers: LineNumbers,
     pub soft_wrap: bool,
     pub buffer_tabs: bool,
@@ -449,10 +455,13 @@ pub const SHELL_OUTPUTS: [&str; 4] = ["inline", "buffer", "buffer-background", "
 impl Default for Options {
     fn default() -> Self {
         Options {
-            theme: "pick-a-theme".into(),
+            theme: "alfalfa".into(),
             theme_background: None,
             which_key: true,
             which_key_delay_ms: 400,
+            panel_max_height: 12,
+            output_split: "below".into(),
+            zoxide: true,
             line_numbers: LineNumbers::Absolute,
             soft_wrap: false,
             buffer_tabs: false,
@@ -1107,14 +1116,22 @@ impl Editor {
             self.prompt.as_ref().map(|p| &p.kind),
             Some(PromptKind::Command)
         );
-        if key.code == KeyCode::Tab && is_cmd {
-            self.prompt_complete(key.mods.shift);
-            return Dispatch::Handled;
+        let listing = self.prompt.as_ref().is_some_and(|p| !p.matches.is_empty());
+        match key.code {
+            KeyCode::Tab if is_cmd => {
+                self.prompt_step(key.mods.shift);
+                return Dispatch::Handled;
+            }
+            // with the list showing, arrows move through it; else history
+            KeyCode::Up | KeyCode::Down if listing => {
+                self.prompt_step(key.code == KeyCode::Up);
+                return Dispatch::Handled;
+            }
+            _ => {}
         }
         let prompt = self.prompt.as_mut().expect("prompt open");
-        // anything else ends a round of completion
-        prompt.matches.clear();
-        prompt.match_index = None;
+        let edits = matches!(key.code, KeyCode::Backspace)
+            || matches!(key.code, KeyCode::Char(_) if !key.mods.ctrl && !key.mods.alt);
         match key.code {
             KeyCode::Esc => self.prompt = None,
             KeyCode::Backspace => {
@@ -1161,74 +1178,77 @@ impl Editor {
             KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt => prompt.input.push(c),
             _ => return Dispatch::Ignored,
         }
+        if edits && is_cmd && self.prompt.is_some() {
+            self.prompt_suggest(false);
+        }
         Dispatch::Handled
     }
 
-    /// `Tab` at the `:` prompt: completes a command name, or a path after
-    /// `:e`, `:w`, `:cd`...; the common start of several matches first,
-    /// then each in turn (`Shift-Tab` goes back).
-    fn prompt_complete(&mut self, back: bool) {
-        let fresh = self.prompt.as_ref().is_some_and(|p| p.matches.is_empty());
-        if fresh {
-            let input = self.prompt.as_ref().unwrap().input.clone();
-            let split = input.rfind(char::is_whitespace).map_or(0, |i| i + 1);
-            let (base, word) = input.split_at(split);
-            let first = base.split_whitespace().next();
-            let found: Vec<(String, String)> = match first {
-                None => {
-                    let mut all: Vec<(String, String)> = EX_WORDS
-                        .iter()
-                        .filter(|w| w.starts_with(word))
-                        .map(|w| {
-                            let target = self.parse_ex(w).map(|(n, _)| n).unwrap_or_default();
-                            (w.to_string(), self.commands.describe(&target))
-                        })
-                        .collect();
-                    all.extend(
-                        self.commands
-                            .list()
-                            .into_iter()
-                            .filter(|(n, _)| n.starts_with(word)),
-                    );
-                    all.sort();
-                    all.dedup_by(|a, b| a.0 == b.0);
-                    all
-                }
-                Some(w) if PATH_WORDS.contains(&w) => complete_path(word),
-                Some(_) => Vec::new(),
-            };
-            let p = self.prompt.as_mut().unwrap();
-            p.match_base = base.to_string();
-            match found.len() {
-                0 => return,
-                1 => {
-                    let m = &found[0].0;
-                    let space = if first.is_none() { " " } else { "" };
-                    p.input = format!("{base}{m}{space}");
-                    return;
-                }
-                _ => {}
+    /// Fills the `:` prompt's list with what can finish the word being
+    /// typed: command names, or paths after `:e`, `:w`, `:cd`... An empty
+    /// command word lists nothing unless `all` (`Tab` asks for everything).
+    fn prompt_suggest(&mut self, all: bool) {
+        let input = self.prompt.as_ref().unwrap().input.clone();
+        let split = input.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        let (base, word) = input.split_at(split);
+        let first = base.split_whitespace().next();
+        let found: Vec<(String, String)> = match first {
+            None if word.is_empty() && !all => Vec::new(),
+            None => {
+                // a short word hides the full name it stands for
+                let mut hidden = std::collections::HashSet::new();
+                let mut found: Vec<(String, String)> = EX_WORDS
+                    .iter()
+                    .filter(|w| w.starts_with(word))
+                    .map(|w| {
+                        let target = self.parse_ex(w).map(|(n, _)| n).unwrap_or_default();
+                        let desc = self.commands.describe(&target);
+                        hidden.insert(target);
+                        (w.to_string(), desc)
+                    })
+                    .collect();
+                found.extend(
+                    self.commands
+                        .list()
+                        .into_iter()
+                        .filter(|(n, _)| n.starts_with(word) && !hidden.contains(n)),
+                );
+                found.sort();
+                found.dedup_by(|a, b| a.0 == b.0);
+                found
             }
-            // the start all matches share, if it's more than was typed
-            let common = found
-                .iter()
-                .skip(1)
-                .fold(found[0].0.clone(), |acc, (m, _)| {
-                    acc.chars()
-                        .zip(m.chars())
-                        .take_while(|(a, b)| a == b)
-                        .map(|(a, _)| a)
-                        .collect()
-                });
-            p.matches = found;
-            if common.len() > word.len() {
-                p.input = format!("{base}{common}");
-                p.match_index = None;
-                return;
-            }
+            Some(w) if PATH_WORDS.contains(&w) => complete_path(word),
+            Some(_) => Vec::new(),
+        };
+        let p = self.prompt.as_mut().unwrap();
+        p.match_base = base.to_string();
+        p.matches = found;
+        p.match_index = None;
+    }
+
+    /// `Tab`/`Shift-Tab` (or the arrows, with the list showing) at the `:`
+    /// prompt: a single match goes straight in (a folder then lists its
+    /// insides); otherwise the highlight moves through the list and the
+    /// highlighted match is put in the input.
+    fn prompt_step(&mut self, back: bool) {
+        if self.prompt.as_ref().unwrap().matches.is_empty() {
+            self.prompt_suggest(true);
         }
         let p = self.prompt.as_mut().unwrap();
         let n = p.matches.len();
+        if n == 0 {
+            return;
+        }
+        if n == 1 && p.match_index.is_none() {
+            let m = p.matches[0].0.clone();
+            let command = p.match_base.trim().is_empty();
+            p.input = format!("{}{m}{}", p.match_base, if command { " " } else { "" });
+            p.matches.clear();
+            if command || m.ends_with('/') {
+                self.prompt_suggest(false);
+            }
+            return;
+        }
         let i = match (p.match_index, back) {
             (None, false) => 0,
             (None, true) => n - 1,
@@ -1328,6 +1348,17 @@ impl Editor {
         };
         let args = rest.split_whitespace().map(String::from).collect();
         Ok((name.to_string(), args))
+    }
+
+    /// Splits the focused window for output (a command's, a program's):
+    /// below it or to its right, per `output_split`.
+    pub fn split_for_output(&mut self) -> Result<(), String> {
+        let cmd = if self.options.output_split == "right" {
+            "window.split_v"
+        } else {
+            "window.split_h"
+        };
+        self.run_native(cmd, &vec![])
     }
 
     /// The focused buffer's suggestion, if it still applies: same text,

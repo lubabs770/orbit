@@ -46,8 +46,8 @@ end
 
 -- Shown only while the default theme is active: it is ugly on purpose.
 local function theme_hint()
-  if orbit.option.get("theme") ~= "pick-a-theme" then return "" end
-  return { text = " <space>t: pick a theme ", style = "ui.statusline.hint" }
+  if orbit.option.get("theme") ~= "alfalfa" then return "" end
+  return { text = " <space>t: theme preview ", style = "ui.statusline.hint" }
 end
 
 orbit.statusline.left = { mode, name, branch }

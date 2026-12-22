@@ -1578,6 +1578,10 @@ pub fn health(rt: &Runtime) -> String {
         }
     }
     out.push_str(&crate::agent::health(rt, |c| which(c).is_some()));
+    out.push_str(&format!(
+        "\nFolders\n  {} zoxide (:cd and :e look up names that aren't folders)\n",
+        mark(which("zoxide").is_some())
+    ));
     // AI (M5): requests go through curl; keys are never shown
     out.push_str(&format!(
         "\nAI\n  {} curl (every AI request uses it)\n",

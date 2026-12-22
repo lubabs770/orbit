@@ -1,5 +1,5 @@
-# pick-a-theme: Orbit's default, deliberately unpleasant so you choose your
-# own. Press <space>t to preview and pick one of the others, or set
+# alfalfa: Orbit's default, deliberately unpleasant so you choose your
+# own. Press <space>t (theme preview) to try one of the others, or set
 #   orbit.option.set("theme", "onedark")
 # in ~/.config/orbit/init.lua. (Orbit's own theme, MIT OR Apache-2.0.)
 
