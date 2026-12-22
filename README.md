@@ -49,6 +49,8 @@ Helix's keymap: select first, then act. Every key runs a named command, and
 | `! \|` | insert a command's output; pipe selections through a command |
 | `<space>r`, `<C-c>` | run the file or selection; stop this buffer's jobs |
 | `K gd gr <space>a <space>R` | language servers: docs, definition, references, code actions, rename (`orbit --health`) |
+| `ms( md( mr([ mi( mm` | surround: add, delete, replace, select inside, match |
+| `]g [g <space>gb <space>gr` | git: next/previous change, blame, reset |
 | `:w :q :q! :wq :e :vs :sp :theme :lua :source :messages` | the usual |
 
 Counts work (`3w`, `2f,`). A which-key panel shows the next keys after a prefix.
