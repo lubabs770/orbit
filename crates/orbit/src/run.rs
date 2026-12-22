@@ -101,6 +101,15 @@ fn main_loop(app: &App) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<AppEvent>();
 
     let endpoint = default_endpoint();
+    {
+        // shell jobs wake the loop like the socket does
+        let job_tx = std::sync::Mutex::new(tx.clone());
+        app.shell.borrow_mut().jobs.set_wake(Arc::new(move || {
+            if let Ok(t) = job_tx.lock() {
+                let _ = t.send(AppEvent::Socket);
+            }
+        }));
+    }
     let wake_tx = std::sync::Mutex::new(tx.clone());
     let mut server = match Server::start(
         &endpoint,
@@ -234,7 +243,9 @@ fn main_loop(app: &App) -> Result<(), String> {
                 }
                 AppEvent::Input(Event::Paste(s)) => app.paste(&s),
                 AppEvent::Input(_) => {} // resize, focus: just redraw
-                AppEvent::Socket => {}
+                AppEvent::Socket => {
+                    app.poll_jobs();
+                }
             }
         }
         if let Some(s) = server.as_mut() {

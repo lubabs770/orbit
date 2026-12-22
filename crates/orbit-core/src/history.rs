@@ -192,6 +192,16 @@ impl History {
         Some(self.revisions[child].forward.clone())
     }
 
+    /// Id of the current revision (0 = as opened).
+    pub fn current_revision(&self) -> usize {
+        self.current
+    }
+
+    /// Number of revisions ever made, plus the root.
+    pub fn revision_count(&self) -> usize {
+        self.revisions.len()
+    }
+
     pub fn can_undo(&self) -> bool {
         self.current > 0 || self.pending.is_some()
     }

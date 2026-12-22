@@ -10,6 +10,7 @@ pub mod picker;
 pub mod recovery;
 pub mod rpc;
 pub mod run;
+pub mod shell;
 
 use std::path::Path;
 
