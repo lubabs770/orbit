@@ -28,25 +28,26 @@ Guide: docs/user-guide.md. Example plugins: examples/.
    default so everyone picks their own. It's `pick-a-theme` (pale yellow,
    hot pink, lime on purple), with a statusline hint `<space>t: pick a theme`
    that disappears once another theme is chosen.
-2. **M2, the shell merge.** 8 decisions in
-   docs/superpowers/specs/M2-proposal.md, each with my recommendation. The
-   big three: `!` runs the line/selection as a command with output streamed
-   in below; `|` pipes and replaces like Helix; one-shot shells but each
-   buffer remembers its own working folder. Say "go with the
-   recommendations" or change any of them.
+2. ~~M2 decisions~~ **resolved 2026-12-21:** your SMS answers are in the
+   decision log at the top of docs/superpowers/specs/M2-proposal.md.
+   `!` prompts (Helix-style); `<A-!>` runs the line as a command; output
+   placement (`shell_output`) and live streaming (`shell_stream`) are
+   options; the rest as recommended. **M2 is built and waiting for you to
+   merge** the pull request from `m2-prototype` into main (I won't merge it).
 3. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
    release with Linux, macOS and Windows archives. Packaging steps
    (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
    repo needs creating on your personal account.
 
-**M2 prototype (throwaway).** To use the night without deciding for you, I
-built the shell merge exactly as my recommendations describe, on a separate
-branch `m2-prototype` that is never merged into main. Try it with
-`git checkout m2-prototype && cargo build --release`, then type `ls` on a
-line and press `!` (notes: docs/m2-prototype.md on that branch). If you
-decide differently, delete the branch; main doesn't depend on it.
+**M2: the shell merge (PR open).** Type `ls -la` on a line, press
+`<A-!>`: the output streams in below, `<A-!>` again replaces it, one `u`
+undoes it. `!` inserts a command's output, `|` pipes selections, `<space>r`
+runs the file or selection (Lua runs inside Orbit), `<C-c>` stops jobs.
+Try it before merging: `git checkout m2-prototype && cargo build --release`.
+Docs: docs/user-guide.md section 10 on that branch. Two opus reviews
+applied; tests and CI pass on Linux, macOS and Windows.
 
-Nothing was tagged, released or published, and main has no M2 code.
+Nothing was tagged, released or published. main has no M2 code until you merge the PR.
 
 ---
 
