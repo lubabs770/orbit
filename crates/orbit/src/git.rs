@@ -139,7 +139,14 @@ impl Git {
             self.spawn(move || {
                 let out = run_git(
                     &path,
-                    &["blame", "--porcelain", "--contents", "-", "--"],
+                    &[
+                        "blame",
+                        "--no-textconv",
+                        "--porcelain",
+                        "--contents",
+                        "-",
+                        "--",
+                    ],
                     Some(&text.to_string()),
                 )
                 .ok()?;
@@ -344,7 +351,16 @@ pub fn run(rt: &Runtime, git: &RefCell<Git>, name: &str) -> Option<Result<(), St
             };
             let l = format!("{},{}", line + 1, line + 1);
             git.borrow().spawn(move || {
-                let args = ["blame", "--porcelain", "-L", &l, "--contents", "-", "--"];
+                let args = [
+                    "blame",
+                    "--no-textconv",
+                    "--porcelain",
+                    "-L",
+                    &l,
+                    "--contents",
+                    "-",
+                    "--",
+                ];
                 Some(match run_git(&path, &args, Some(&text)) {
                     Ok(out) => Reply::Popup(match parse_blame(&out).first() {
                         Some(b) if b.uncommitted() => vec!["not committed yet".into()],
@@ -365,7 +381,14 @@ pub fn run(rt: &Runtime, git: &RefCell<Git>, name: &str) -> Option<Result<(), St
                 return Some(Err("not a file".into()));
             };
             git.borrow().spawn(move || {
-                let args = ["blame", "--date=short", "--contents", "-", "--"];
+                let args = [
+                    "blame",
+                    "--no-textconv",
+                    "--date=short",
+                    "--contents",
+                    "-",
+                    "--",
+                ];
                 Some(match run_git(&path, &args, Some(&text)) {
                     Ok(out) => {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -478,7 +501,16 @@ pub fn lua_api(rt: &Runtime) -> mlua::Result<()> {
             let path = path.ok_or_else(|| mlua::Error::runtime("not a file"))?;
             let n = line.unwrap_or(cur);
             let l = format!("{n},{n}");
-            let args = ["blame", "--porcelain", "-L", &l, "--contents", "-", "--"];
+            let args = [
+                "blame",
+                "--no-textconv",
+                "--porcelain",
+                "-L",
+                &l,
+                "--contents",
+                "-",
+                "--",
+            ];
             let out = run_git(&path, &args, Some(&text)).map_err(mlua::Error::runtime)?;
             let Some(b) = parse_blame(&out).into_iter().next() else {
                 return Ok(mlua::Value::Nil);

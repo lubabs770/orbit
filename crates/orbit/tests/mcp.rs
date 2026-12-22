@@ -97,6 +97,14 @@ fn handshake_and_tool_list() {
         rpc(&s, "server/discover", json!({}))["error"]["code"],
         -32601
     );
+    // an unknown tool is a protocol error; a client's response gets no reply
+    assert_eq!(
+        rpc(&s, "tools/call", json!({"name": "nope"}))["error"]["code"],
+        -32602
+    );
+    assert!(s
+        .handle_line(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#)
+        .is_none());
 }
 
 #[test]
@@ -128,6 +136,15 @@ fn read_edit_and_undo() {
         json!({"edits": [{"old_text": "nope", "new_text": "x"}]}),
     );
     assert!(err && t.contains("not found"), "{t}");
+    // all or nothing: a bad second edit leaves the first unapplied
+    let before = text(&a);
+    let (t, err) = tool(
+        &s,
+        "edit_buffer",
+        json!({"edits": [{"start_line": 1, "text": "X"}, {"start_line": 99, "text": "Y"}]}),
+    );
+    assert!(err && t.contains("nothing was changed"), "{t}");
+    assert_eq!(text(&a), before);
 }
 
 #[test]

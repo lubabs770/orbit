@@ -392,7 +392,12 @@ Nothing is saved until the agent runs `file.save` or you `:w`.
 
 Everything is allowed by default, including shell commands, the runner
 and Lua: it's your agent on your own socket. `orbit mcp --no-shell`
-refuses those.
+refuses those commands. It guards against accidents, not against a
+hostile agent: one that can edit and save files can still get code run
+(through a build script, a git config, your `init.lua`).
+
+An agent stays with the Orbit it first reached, even if you start
+another. Diagnostics columns are characters, 1-based.
 
 ## 14. Crash recovery
 
