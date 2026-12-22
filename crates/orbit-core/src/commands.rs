@@ -478,6 +478,7 @@ pub const INSERT_KEYS: &[(&str, &str)] = &[
     ("<bs>", "insert.backspace"),
     ("<del>", "insert.delete"),
     ("<tab>", "insert.tab"),
+    ("<S-tab>", "edit.unindent"),
     ("<left>", "move.left"),
     ("<right>", "move.right"),
     ("<up>", "move.up"),

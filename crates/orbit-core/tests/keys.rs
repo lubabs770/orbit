@@ -482,27 +482,71 @@ fn prompts_remember_what_was_entered() {
 #[test]
 fn tab_completes_commands_at_the_colon_prompt() {
     let mut ed = editor("#[a|]#bc\n");
-    let input = |ed: &orbit_core::Editor| ed.prompt.as_ref().unwrap().input.clone();
+    let p = |ed: &orbit_core::Editor| ed.prompt.clone().unwrap();
     // one match: completed, with a space for the argument
     feed(&mut ed, ":them<tab>");
-    assert_eq!(input(&ed), "theme ");
+    assert_eq!(p(&ed).input, "theme ");
     feed(&mut ed, "<esc>");
-    // several: their shared start, then each in turn, Shift-Tab back
-    feed(&mut ed, ":recov<tab>");
-    assert_eq!(input(&ed), "recover");
-    let n = ed.prompt.as_ref().unwrap().matches.len();
-    assert!(n >= 2, "recover and recover-clear, at least");
+    // several: listed as you type; Tab, Shift-Tab and the arrows move a
+    // highlight through them, putting the highlighted one in the input
+    feed(&mut ed, ":recov");
+    assert!(
+        p(&ed).matches.len() >= 2,
+        "recover and recover-clear, at least"
+    );
+    assert_eq!((p(&ed).input.as_str(), p(&ed).match_index), ("recov", None));
     feed(&mut ed, "<tab>");
-    let first = input(&ed);
+    assert_eq!(p(&ed).match_index, Some(0));
+    assert_eq!(p(&ed).input, p(&ed).matches[0].0);
     feed(&mut ed, "<tab><S-tab>");
-    assert_eq!(input(&ed), first);
-    // typing ends the round
-    feed(&mut ed, "x");
-    assert!(ed.prompt.as_ref().unwrap().matches.is_empty());
+    assert_eq!(p(&ed).match_index, Some(0));
+    feed(&mut ed, "<down>");
+    assert_eq!(p(&ed).match_index, Some(1));
+    assert_eq!(p(&ed).input, p(&ed).matches[1].0);
+    feed(&mut ed, "<up><up>");
+    assert_eq!(p(&ed).match_index, Some(p(&ed).matches.len() - 1), "wraps");
+    // typing narrows the list again
+    feed(&mut ed, "<esc>:recover-");
+    assert_eq!(p(&ed).matches.len(), 1);
     feed(&mut ed, "<esc>");
     // command names too, not only the short words
     feed(&mut ed, ":file.sa<tab>");
-    assert_eq!(input(&ed), "file.save ");
+    assert_eq!(p(&ed).input, "file.save ");
+}
+
+#[test]
+fn a_short_word_hides_the_command_it_stands_for() {
+    let mut ed = editor("#[a|]#\n");
+    let list = |ed: &mut orbit_core::Editor, typed: &str| -> Vec<String> {
+        feed(ed, &format!(":{typed}"));
+        let m = ed.prompt.take().unwrap().matches;
+        m.into_iter().map(|m| m.0).collect()
+    };
+    let m = list(&mut ed, "b");
+    assert!(m.contains(&"bclose".to_string()), "{m:?}");
+    assert!(!m.contains(&"buffer.close".to_string()), "{m:?}");
+    let m = list(&mut ed, "edit");
+    assert!(
+        m.contains(&"edit.change".to_string()),
+        "no short word: {m:?}"
+    );
+}
+
+#[test]
+fn arrows_recall_history_while_nothing_is_listed() {
+    let mut ed = editor("#[a|]#\n");
+    feed(&mut ed, ":recover-clear<esc>");
+    ed.prompt_history
+        .entry(":".into())
+        .or_default()
+        .push("zzz".into());
+    feed(&mut ed, ":<up>");
+    assert_eq!(ed.prompt.as_ref().unwrap().input, "zzz");
+}
+
+#[test]
+fn shift_tab_unindents_in_insert_mode() {
+    keys("    #[a|]#b\n", "i<S-tab>", "#[|a]#b\n");
 }
 
 #[test]
@@ -527,7 +571,7 @@ fn tab_completes_paths_after_edit() {
     feed(&mut ed, &format!(":e {d}/ma<tab>"));
     assert_eq!(ed.prompt.as_ref().unwrap().input, format!("e {d}/main.rs"));
     feed(&mut ed, "<esc>");
-    feed(&mut ed, &format!(":e {d}/<tab>"));
+    feed(&mut ed, &format!(":e {d}/"));
     let m: Vec<String> = ed
         .prompt
         .as_ref()
@@ -539,7 +583,13 @@ fn tab_completes_paths_after_edit() {
     assert_eq!(
         m,
         vec![format!("{d}/main.rs"), format!("{d}/src/")],
-        "no hidden files"
+        "listed as you type, no hidden files"
     );
+    // a lone folder goes in and lists its insides
+    std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+    feed(&mut ed, "s<tab>");
+    let p = ed.prompt.clone().unwrap();
+    assert_eq!(p.input, format!("e {d}/src/"));
+    assert_eq!(p.matches[0].0, format!("{d}/src/lib.rs"));
     let _ = std::fs::remove_dir_all(&dir);
 }

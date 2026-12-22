@@ -133,49 +133,44 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
             .unwrap_or(10) as u16;
         let cols = (area.width / colw.max(1)).max(1);
         let rows = (items.len() as u16).div_ceil(cols);
-        let h = (rows + 1).min(edit_h.saturating_sub(1));
+        let cap = ed.options.panel_max_height.max(2);
+        let h = (rows + 1).min(cap).min(edit_h.saturating_sub(1));
         edit_h -= h;
         let panel = Rect::new(area.x, area.y + edit_h, area.width, h);
         let pst = base.patch(style(th.get("ui.popup")));
         fill(buf, panel, pst);
-        // a bar like the statusline on top, naming what the keys follow:
-        // the keys typed so far, or the command being completed
+        // a bar like the statusline on top
         let bar = base.patch(style(th.get("ui.statusline")));
         fill(buf, Rect::new(panel.x, panel.y, panel.width, 1), bar);
-        let title = if ed.prompt.is_some() {
-            "tab for the next match".to_string()
-        } else {
-            let keys: Vec<String> = ed.pending_keys.iter().map(|k| k.to_string()).collect();
-            keys.concat()
-        };
-        if !title.is_empty() {
-            let label = bar.patch(style(th.get("ui.statusline.mode")));
-            text(
-                buf,
-                panel.x + 1,
-                panel.y,
-                panel.x + panel.width,
-                &format!(" {title} "),
-                label,
-            );
-        }
+        // the `:` prompt's highlighted match, scrolled into view
+        let picked = ed.prompt.as_ref().and_then(|p| p.match_index);
+        let shown = h.saturating_sub(1);
+        let skip = picked.map_or(0, |i| (i as u16 / cols + 1).saturating_sub(shown));
         let key = pst.patch(style(th.get("ui.help.key")));
+        let sel = pst.patch(style(
+            th.try_get("ui.menu.selected")
+                .unwrap_or(th.get("ui.selection")),
+        ));
         for (i, (k, d)) in items.iter().enumerate() {
             let (c, r) = (i as u16 % cols, i as u16 / cols);
-            if r + 1 >= h {
+            if r < skip {
+                continue;
+            }
+            let r = r - skip;
+            if r >= shown {
                 break;
             }
             let x = panel.x + 1 + c * colw;
             let y = panel.y + 1 + r;
-            let nx = text(buf, x, y, panel.x + panel.width, k, key);
-            text(
-                buf,
-                nx + 2,
-                y,
-                (x + colw).min(panel.x + panel.width),
-                d,
-                pst,
-            );
+            let right = (x + colw).min(panel.x + panel.width);
+            let (kst, dst) = if picked == Some(i) {
+                fill(buf, Rect::new(x, y, right - x, 1), sel);
+                (sel, sel)
+            } else {
+                (key, pst)
+            };
+            let nx = text(buf, x, y, panel.x + panel.width, k, kst);
+            text(buf, nx + 2, y, right, d, dst);
         }
     }
 
@@ -900,9 +895,9 @@ mod tests {
         ed.pending_keys = orbit_core::Key::parse_seq("<space>").unwrap();
         let buf = render(&ed, 30, 8, Some(items));
         let r = rows(&buf);
-        // panel: a bar like the statusline, naming the keys typed, then the
-        // items, right above the statusline
-        assert!(r[5].starts_with("  <space> "), "{:?}", r[5]);
+        // panel: an empty bar like the statusline, then the items, right
+        // above the statusline
+        assert_eq!(r[5].trim(), "", "{:?}", r[5]);
         assert_eq!(
             buf.cell((29, 5)).unwrap().style(),
             buf.cell((29, 7)).unwrap().style()
@@ -913,6 +908,29 @@ mod tests {
             r[6]
         );
         assert!(r[7].starts_with(" NOR "));
+    }
+
+    #[test]
+    fn completion_panel_is_capped_and_scrolls_to_the_highlight() {
+        let mut ed = editor("#[a|]#");
+        ed.options.panel_max_height = 4;
+        let items: Vec<(String, String)> = (0..20)
+            .map(|i| (format!("item{i:02}"), "x".repeat(20)))
+            .collect();
+        ed.open_prompt(orbit_core::editor::PromptKind::Command, ":");
+        let p = ed.prompt.as_mut().unwrap();
+        p.matches = items.clone();
+        p.match_index = Some(9);
+        let buf = render(&ed, 40, 20, Some(items));
+        let r = rows(&buf);
+        // bar + 3 rows, right above the prompt line
+        assert_eq!(r[15].trim(), "", "{r:?}");
+        assert!(r[16].contains("item07"), "{r:?}");
+        assert!(r[18].contains("item09"), "{r:?}");
+        assert!(!r[14].contains("item"), "{r:?}");
+        // the highlighted row stands out
+        let sel = buf.cell((2, 18)).unwrap().style();
+        assert_ne!(sel, buf.cell((2, 17)).unwrap().style());
     }
 
     #[test]

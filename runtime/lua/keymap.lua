@@ -85,7 +85,7 @@ group("normal", "z", "fold")
 local insert = {
   ["<esc>"] = "mode.normal", ["<ret>"] = "insert.newline",
   ["<bs>"] = "insert.backspace", ["<del>"] = "insert.delete",
-  ["<tab>"] = "insert.tab", ["<C-x>"] = "lsp.complete",
+  ["<tab>"] = "insert.tab", ["<S-tab>"] = "edit.unindent", ["<C-x>"] = "lsp.complete",
   ["<left>"] = "move.left", ["<right>"] = "move.right",
   ["<up>"] = "move.up", ["<down>"] = "move.down",
 }

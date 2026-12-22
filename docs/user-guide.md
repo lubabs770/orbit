@@ -149,9 +149,14 @@ open, `<esc>` to cancel. To use your own `fzf` for matching, set
 
 Every key runs a named command, and `:` accepts any command name, so
 `:move.down` works like `j`. `orbit ctl commands` lists them all.
-`Tab` completes the command name, or the path after `:e`, `:w`, `:cd` and
-`:source`; with several matches it fills in what they share, then steps
-through them (`Shift-Tab` goes back), listed in the panel below.
+As you type, the panel lists the commands that match, or the files and
+folders after `:e`, `:w`, `:cd` and `:source`. `Tab` and `Shift-Tab` (or
+the arrow keys) move through the list and put the highlighted entry in;
+a single match goes straight in, and a folder then lists what's inside.
+`panel_max_height` (12 rows by default) caps how tall the panel gets.
+
+`Shift-Tab` goes the other way wherever `Tab` moves through a list (the
+`:` list, pickers, the completion menu); in insert mode it unindents.
 
 Press `<space>` and wait: a panel lists what can follow. The delay is
 `which_key_delay_ms` (400 by default); `which_key = false` turns it off.
