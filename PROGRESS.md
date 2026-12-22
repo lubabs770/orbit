@@ -34,7 +34,14 @@ Guide: docs/user-guide.md. Example plugins: examples/.
    placement (`shell_output`) and live streaming (`shell_stream`) are
    options; the rest as recommended. **M2 is built and waiting for you to
    merge** the pull request from `m2-prototype` into main (I won't merge it).
-3. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
+3. **M3, smart editing (new, nothing built).** 11 decisions in
+   docs/superpowers/specs/M3-proposal.md, each with a recommendation, and a
+   two-text summary at the top. The big ones: a Rust LSP client configured
+   from Lua (servers found on PATH, never installed); completion pops up as
+   you type; format on save when a formatter is found; git through the
+   `git` command; `orbit mcp` lets agents read and edit, with shell only when
+   you allow it; built in three PRs (LSP, then editing + git, then MCP).
+4. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
    release with Linux, macOS and Windows archives. Packaging steps
    (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
    repo needs creating on your personal account.
@@ -44,8 +51,8 @@ Guide: docs/user-guide.md. Example plugins: examples/.
 undoes it. `!` inserts a command's output, `|` pipes selections, `<space>r`
 runs the file or selection (Lua runs inside Orbit), `<C-c>` stops jobs.
 Try it before merging: `git checkout m2-prototype && cargo build --release`.
-Docs: docs/user-guide.md section 10 on that branch. Two opus reviews
-applied; tests and CI pass on Linux, macOS and Windows.
+Docs: docs/user-guide.md section 10 on that branch. Two opus reviews,
+every finding applied; tests and CI pass on Linux, macOS and Windows.
 
 Nothing was tagged, released or published. main has no M2 code until you merge the PR.
 
