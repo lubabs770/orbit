@@ -372,9 +372,41 @@ pub fn open_path(rt: &Runtime, adapters: &RefCell<Adapters>, path: &str) -> Resu
     if abs.is_dir() {
         return open(rt, adapters, "dir", &abs.display().to_string(), None).map(|_| ());
     }
+    if let Some(text) = abs
+        .is_file()
+        .then(|| crate::picture::describe(&abs))
+        .flatten()
+    {
+        open_binary(rt, &abs, &text);
+        return Ok(());
+    }
     rt.editor
         .borrow_mut()
         .run_builtin("file.open", &vec![path.to_string()])
+}
+
+/// A file that isn't text: its description in a buffer with no path (so
+/// `:w` can never write over it), the cursor on the line that opens it.
+fn open_binary(rt: &Runtime, path: &Path, text: &str) {
+    let title = path.display().to_string();
+    let mut ed = rt.editor.borrow_mut();
+    let existing = ed
+        .buffers
+        .values()
+        .find(|b| b.kind.as_deref() == Some("binary") && b.title.as_deref() == Some(&title))
+        .map(|b| b.id);
+    let id = existing.unwrap_or_else(|| {
+        let id = ed.new_buffer(Rope::from(text), None);
+        let b = ed.buffers.get_mut(&id).expect("just made");
+        b.kind = Some("binary".into());
+        b.title = Some(title);
+        b.cwd = path.parent().map(Path::to_path_buf);
+        id
+    });
+    ed.show_buffer(id);
+    let last = ed.text().len_lines().saturating_sub(2);
+    let pos = ed.text().line_to_char(last);
+    ed.set_selection(Selection::point(pos));
 }
 
 /// Runs a host command from this module; `None` if `name` isn't ours.

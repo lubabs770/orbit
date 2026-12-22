@@ -145,7 +145,7 @@ impl Buffer {
     /// Unsaved text that `:q` and closing should protect (a process
     /// transcript never counts).
     pub fn unsaved(&self) -> bool {
-        self.modified && !matches!(self.kind.as_deref(), Some("process" | "agent"))
+        self.modified && !matches!(self.kind.as_deref(), Some("process" | "agent" | "binary"))
     }
 }
 

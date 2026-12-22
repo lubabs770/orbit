@@ -129,7 +129,7 @@ undone work: it is kept as a branch.
 | --- | --- |
 | `<space>f` | file picker (fuzzy; respects `.gitignore`) |
 | `<space>b` | buffer picker |
-| `:e path` | open a file |
+| `:e path` | open a file (a picture or other non-text file shows what it is, and a line that opens it in your viewer with `<A-!>`) |
 | `:w`, `:w path` | save, save as |
 | `:bn :bp :bc` | next, previous, close buffer |
 | `:vs`, `:sp` | split vertically, horizontally |
