@@ -121,7 +121,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - packaging/: packaging guide + Homebrew formula template (unpublished)
 
 ## Doing
-- M5 (AI): decided 2026-12-22 (decision log in docs/superpowers/specs/M5-proposal.md; all as recommended except 6: a real selection sends only itself). Building M5a (providers, keys, `<space>i`) on branch m5a; M5b and M5c stack on it.
+- M5 (AI): decided 2026-12-22 (decision log in docs/superpowers/specs/M5-proposal.md; all as recommended except 6: a real selection sends only itself). M5a (providers, keys, `<space>i`, `<space>I`, `*ai-log*`, prompt history): PR #8, reviewed and fixed, not merged. M5b (virtual text in core, ghost text: `Alt-\\`, `Tab`, idle timer behind `orbit.ai.ghost`, Ollama native suffix) on branch m5b, stacked on m5a. M5c (ACP agent buffers) next, stacked on m5b.
 
 ## Next (follow-ups, none blocking)
 - M4 gaps: a pty line over ~1 KB to a program in canonical mode is cut short; runbook sessions and process buffers are Unix-only (Windows uses pipes, no pty); `env` adapter needs a setenv API; a runbook run is two undo steps; folds don't come back on undo

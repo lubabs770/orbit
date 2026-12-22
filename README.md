@@ -52,6 +52,7 @@ Helix's keymap: select first, then act. Every key runs a named command, and
 | `-`, `orbit .`, `:branches` | a folder (or git branches) as text: edit names, delete and add lines, `:w` applies |
 | `<space>r` in markdown, `:runbook-all` | run a code block; its output goes in a block below, folded when long |
 | `zf za zo zc zR zM` | folds |
+| `Alt-\`, `Tab` (insert) | AI ghost text: ask for a suggestion, take it (`orbit.ai.ghost = true` for automatic) |
 | `<space>i`, `<space>I`, `:ai-log` | AI: rewrite each selection by an instruction; ask about the code; what was sent and what it cost |
 | `:term [cmd]`, `<space>e` | a program (REPL, server, shell) in a buffer; send the line or selection to the file's REPL |
 | `K gd gr <space>a <space>R` | language servers: docs, definition, references, code actions, rename (`orbit --health`) |

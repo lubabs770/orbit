@@ -508,6 +508,16 @@ answer goes in the `*ai*` buffer beside it.
 tokens used and an estimated cost. While requests are out, the statusline
 shows `⋯ ai`.
 
+**Ghost text.** Suggestions as you type, shown dimmed at the end of the
+line. `Tab` takes one; any other key carries on as normal.
+- Off by default, because when it's on, code goes out without you
+  pressing a key. Turn it on with `orbit.ai.ghost = true`. It asks after
+  300 ms without typing (`orbit.ai.ghost_delay_ms`).
+- `Alt-\` asks once, even when it's off.
+- It uses Claude Haiku (fast and cheap). A local Ollama code model works
+  too and sends nothing off your machine: `orbit.ai.use.ghost = "ollama"`.
+- Only at the end of a line for now.
+
 **Other models.** In your `init.lua`:
 ```lua
 orbit.ai.use.edit = "sonnet"                -- cheaper and faster than the default Opus
