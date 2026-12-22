@@ -205,7 +205,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
 #[test]
 fn git_branches_rename_delete_create_switch() {
     let (a, d) = (app(), temp());
-    std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
     git(&d, &["init", "-q", "-b", "main"]);
     git(&d, &["add", "."]);
     git(&d, &["commit", "-q", "-m", "one"]);
@@ -227,7 +226,6 @@ fn git_branches_rename_delete_create_switch() {
 #[test]
 fn the_git_tags_example_works() {
     let (a, d) = (app(), temp());
-    std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
     git(&d, &["init", "-q", "-b", "main"]);
     git(&d, &["add", "."]);
     git(&d, &["commit", "-q", "-m", "one"]);
@@ -239,4 +237,51 @@ fn the_git_tags_example_works() {
     assert_eq!(text(&a), "v1\n", "{}", msg(&a));
     feed(&a, "A.0<esc>ov2<esc>:w<ret>");
     assert_eq!(git(&d, &["tag", "--list"]), "v1.0\nv2\n", "{}", msg(&a));
+}
+
+#[test]
+fn moving_a_line_keeps_the_file() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jxdp:w<ret>");
+    assert!(a.rt.editor.borrow().prompt.is_none(), "nothing to confirm");
+    assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "A");
+}
+
+#[test]
+fn a_stale_answer_is_refused() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jxd:w<ret><esc>u:adapter.confirm y<ret>");
+    assert!(d.join("a.txt").exists());
+    assert!(msg(&a).contains("changed since"), "{}", msg(&a));
+}
+
+#[test]
+fn wq_quits_only_after_yes() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jxd:wq<ret>");
+    assert!(!a.rt.editor.borrow().should_quit);
+    feed(&a, "y<ret>");
+    assert!(!d.join("a.txt").exists());
+    assert!(a.rt.editor.borrow().should_quit);
+}
+
+#[test]
+fn case_only_rename_and_enter_on_an_edited_line() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jA2<esc><ret>");
+    assert_eq!(text(&a), "A", "opens the listed a.txt, not a.txt2");
+    feed(&a, "-ghrA:w<ret>");
+    let names: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"A.txt".to_string()),
+        "{names:?} {}",
+        msg(&a)
+    );
 }

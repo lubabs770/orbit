@@ -7,6 +7,10 @@
 --   -      go up (from a file: open its folder)
 -- Built on orbit.adapter: copy it to make your own.
 
+
+-- needs the editor host (not there when Lua is embedded on its own)
+if not orbit.adapter then return end
+
 local function join(dir, name)
   if dir:sub(-1) == "/" or dir:sub(-1) == "\\" then return dir .. name end
   return dir .. "/" .. name
@@ -16,7 +20,9 @@ local function bare(name) return (name:gsub("[/\\]+$", "")) end
 
 local function parent(path)
   local p = bare(path):match("^(.*)[/\\][^/\\]+$")
+  if not p then return path end -- already the top
   if p == "" then return "/" end
+  if p:match("^%a:$") then return p .. "\\" end -- C: is a drive's cwd; C:\ its root
   return p
 end
 
@@ -31,13 +37,12 @@ orbit.adapter.define("dir", {
     return out
   end,
   apply = function(ctx, ch)
-    local dir, notes = ctx.arg, {}
+    local dir = ctx.arg
     for _, r in ipairs(ch.renamed) do
       orbit.fs.rename(join(dir, bare(r.id)), join(dir, bare(r.text)))
     end
     for _, id in ipairs(ch.deleted) do
-      local note = orbit.fs.trash(join(dir, bare(id)))
-      if note then table.insert(notes, note) end
+      orbit.fs.trash(join(dir, bare(id)))
     end
     for _, name in ipairs(ch.added) do
       if name:match("[/\\]$") then
@@ -46,11 +51,11 @@ orbit.adapter.define("dir", {
         orbit.fs.touch(join(dir, name))
       end
     end
-    if #notes > 0 then orbit.message(table.concat(notes, "; ")) end
   end,
   keys = {
     ["<ret>"] = function(ctx)
-      local path = join(ctx.arg, bare(ctx.item.text))
+      -- the item as listed: a renamed line opens what's really there
+      local path = join(ctx.arg, bare(ctx.item.id))
       if orbit.fs.is_dir(path) then
         orbit.adapter.open("dir", path)
       else

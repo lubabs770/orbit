@@ -43,8 +43,6 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "answer the apply question: adapter.confirm y|n",
     ),
     ("adapter.refresh", "list again, dropping your edits"),
-    ("file.save", "save (in a listing: apply its edits)"),
-    ("file.write_quit", "save and quit"),
     ("file.open", "open a file (a folder opens as a listing)"),
 ];
 
@@ -52,8 +50,9 @@ struct Listing {
     adapter: String,
     arg: String,
     lines: Vec<Line>,
-    /// Changes waiting for a yes.
-    pending: Option<Changes>,
+    /// Changes waiting for a yes, the buffer version they were read from,
+    /// and whether to quit afterwards (`:wq`).
+    pending: Option<(Changes, u64, bool)>,
 }
 
 #[derive(Default)]
@@ -119,6 +118,13 @@ pub fn open(
     focus: Option<&str>,
 ) -> Result<BufferId, String> {
     let spec = spec(rt, adapter)?;
+    {
+        let ed = rt.editor.borrow();
+        adapters
+            .borrow_mut()
+            .listings
+            .retain(|b, _| ed.buffers.contains_key(b));
+    }
     let existing = adapters
         .borrow()
         .listings
@@ -187,8 +193,13 @@ fn counts(ch: &Changes) -> String {
     )
 }
 
-/// `:w` in a listing.
-fn apply(rt: &Runtime, adapters: &RefCell<Adapters>, buf: BufferId) -> Result<(), String> {
+/// `:w` (`:wq` with `quit`) in a listing.
+fn apply(
+    rt: &Runtime,
+    adapters: &RefCell<Adapters>,
+    buf: BufferId,
+    quit: bool,
+) -> Result<(), String> {
     let ch = {
         let a = adapters.borrow();
         let l = a.listings.get(&buf).ok_or("not a listing")?;
@@ -200,8 +211,9 @@ fn apply(rt: &Runtime, adapters: &RefCell<Adapters>, buf: BufferId) -> Result<()
     }
     if !ch.deleted.is_empty() {
         let label = format!("{}: apply? (y/n)", counts(&ch));
+        let version = rt.editor.borrow().buffers[&buf].version;
         if let Some(l) = adapters.borrow_mut().listings.get_mut(&buf) {
-            l.pending = Some(ch);
+            l.pending = Some((ch, version, quit));
         }
         rt.editor.borrow_mut().open_prompt(
             PromptKind::Input {
@@ -211,7 +223,11 @@ fn apply(rt: &Runtime, adapters: &RefCell<Adapters>, buf: BufferId) -> Result<()
         );
         return Ok(());
     }
-    run_apply(rt, adapters, buf, ch)
+    run_apply(rt, adapters, buf, ch)?;
+    if quit {
+        rt.editor.borrow_mut().run_builtin("file.quit", &vec![])?;
+    }
+    Ok(())
 }
 
 /// Hands the changes to the adapter, then lists again.
@@ -364,9 +380,8 @@ pub fn run(
                 open(rt, adapters, a, arg, args.get(2).map(String::as_str)).map(|_| ())
             }
         },
-        "adapter.apply" | "file.save" if listing => apply(rt, adapters, buf),
-        "file.write_quit" if listing => apply(rt, adapters, buf)
-            .and_then(|_| rt.editor.borrow_mut().run_builtin("file.quit", &vec![])),
+        "adapter.apply" | "file.save" if listing => apply(rt, adapters, buf, false),
+        "file.write_quit" if listing => apply(rt, adapters, buf, true),
         "adapter.refresh" if listing => {
             let (adapter, arg) = {
                 let a = adapters.borrow();
@@ -376,7 +391,6 @@ pub fn run(
             open(rt, adapters, &adapter, &arg, None).map(|_| ())
         }
         "adapter.apply" | "adapter.refresh" => Err("not a listing".into()),
-        "file.save" | "file.write_quit" => rt.editor.borrow_mut().run_builtin(name, args),
         "file.open" if args.is_empty() => rt.editor.borrow_mut().run_builtin(name, args),
         "file.open" => open_path(rt, adapters, &args.join(" ")),
         "adapter.confirm" => {
@@ -385,14 +399,21 @@ pub fn run(
                 .listings
                 .get_mut(&buf)
                 .and_then(|l| l.pending.take());
+            let version = rt.editor.borrow().buffers[&buf].version;
             match pending {
                 None => Err("nothing waiting to apply".into()),
-                Some(ch)
+                Some((_, v, _)) if v != version => {
+                    Err("the listing changed since: :w again".into())
+                }
+                Some((ch, _, quit))
                     if args
                         .first()
                         .is_some_and(|a| a.trim().starts_with(['y', 'Y'])) =>
                 {
-                    run_apply(rt, adapters, buf, ch)
+                    run_apply(rt, adapters, buf, ch).and_then(|_| match quit {
+                        true => rt.editor.borrow_mut().run_builtin("file.quit", &vec![]),
+                        false => Ok(()),
+                    })
                 }
                 Some(_) => {
                     rt.editor
@@ -410,24 +431,24 @@ fn lua_err(e: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(e.to_string())
 }
 
-/// Moves `path` to the system trash; deletes it when there is no trash
-/// (a network drive), saying so.
-fn trash(path: &Path) -> Result<Option<String>, String> {
-    match trash::delete(path) {
-        Ok(()) => Ok(None),
-        Err(e) => {
-            let r = if path.is_dir() {
-                std::fs::remove_dir_all(path)
-            } else {
-                std::fs::remove_file(path)
-            };
-            r.map_err(|e2| format!("{}: {e2} (trash: {e})", path.display()))?;
-            Ok(Some(format!(
-                "{}: no trash here, deleted for good",
-                path.display()
-            )))
-        }
+/// Moves `path` to the system trash. Never deletes for good: if the
+/// trash refuses (no trash on that drive, no permission), it's an error
+/// and the file stays.
+fn trash(path: &Path) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::new();
+    // Finder via osascript needs a GUI session and Automation permission
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
     }
+    ctx.delete(path).map_err(|e| {
+        format!(
+            "{}: can't move to the trash ({e}); nothing deleted",
+            path.display()
+        )
+    })
 }
 
 /// `orbit.adapter`, `orbit.adapters`, `orbit.fs`, `orbit.exec`.
@@ -498,7 +519,19 @@ pub fn lua_api(rt: &Runtime, adapters: &Rc<RefCell<Adapters>>) -> mlua::Result<(
         "rename",
         lua.create_function(|_, (from, to): (String, String)| {
             let to_p = Path::new(&to);
-            if to_p.exists() {
+            // the same file under another case (a.txt -> A.txt on macOS),
+            // or `dir/` -> `dir`, is a rename, not a clash
+            let same = |a: &str, b: &Path| {
+                Path::new(a)
+                    .canonicalize()
+                    .ok()
+                    .zip(b.canonicalize().ok())
+                    .is_some_and(|(x, y)| x == y)
+            };
+            if from == to {
+                return Ok(());
+            }
+            if to_p.exists() && !same(&from, to_p) {
                 return Err(lua_err(format!("{to}: already exists")));
             }
             if let Some(parent) = to_p.parent() {
