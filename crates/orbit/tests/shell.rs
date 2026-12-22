@@ -211,7 +211,10 @@ fn runner_runs_each_selection_and_lua_in_process() {
     feed(&sh, "<space>r");
     wait(&sh);
     let out = buffer_named(&sh, "*run*").unwrap();
-    assert_eq!(out, "one\ntwo\n", "one run per selection, in order");
+    assert_eq!(
+        out, "── 1/2 ──\none\n── 2/2 ──\ntwo\n",
+        "one run per selection, each under its header"
+    );
     let _ = std::fs::remove_dir_all(f.parent().unwrap());
 
     let lua = app("");

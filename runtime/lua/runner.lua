@@ -62,7 +62,8 @@ orbit.command.define("run", function()
     return orbit.message("don't know how to run this: add orbit.runner." .. (ext or "<ext>"), "error")
   end
   local dir = path and path:match("^(.*)[/\\]") or "."
-  for i, code in ipairs(chunks(buf, view)) do
+  local all = chunks(buf, view)
+  for i, code in ipairs(all) do
     local tmp = ("%s/.orbit-run-%d-%d.%s"):format(dir, os.time(), i, ext or "txt")
     local f = assert(io.open(tmp, "w"))
     f:write(code)
@@ -70,7 +71,7 @@ orbit.command.define("run", function()
     local cmd = template:gsub("{file}", function() return quote(tmp) end)
     -- shell.run_command streams into this buffer's *run* buffer and
     -- deletes the temp file when the program exits
-    orbit.command.run("shell.run_command", { cmd, tmp, tostring(i) })
+    orbit.command.run("shell.run_command", { cmd, tmp, tostring(i), tostring(#all) })
   end
 end, { desc = "run this file, or each selection (shebang, then orbit.runner)" })
 

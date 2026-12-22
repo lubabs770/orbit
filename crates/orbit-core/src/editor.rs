@@ -59,8 +59,9 @@ pub struct Buffer {
 }
 
 /// Ranges that follow the text as it changes, like selections do. Text
-/// inserted exactly at either edge stays outside the range; whoever
-/// grows a range (a streaming job) moves its end explicitly.
+/// inserted exactly at either edge stays outside the range (an empty
+/// range stays before it); whoever grows a range (a streaming job) moves
+/// its end explicitly.
 #[derive(Debug, Clone, Default)]
 pub struct Marks {
     next: u64,
@@ -91,7 +92,17 @@ impl Marks {
     fn map(&mut self, cs: &crate::ChangeSet) {
         use crate::Assoc;
         for r in self.ranges.values_mut() {
-            let start = cs.map_pos(r.0, Assoc::After);
+            // an empty mark is an insertion point: it stays before text
+            // inserted where it sits; a non-empty one excludes text inserted
+            // at either edge
+            let start = cs.map_pos(
+                r.0,
+                if r.0 == r.1 {
+                    Assoc::Before
+                } else {
+                    Assoc::After
+                },
+            );
             let end = cs.map_pos(r.1, Assoc::Before).max(start);
             *r = (start, end);
         }

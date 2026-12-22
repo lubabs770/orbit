@@ -48,7 +48,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("shell.cd", "show or set this buffer's working folder"),
     (
         "shell.run_command",
-        "run COMMAND [TEMPFILE] [N] into this buffer's *run* buffer",
+        "run COMMAND [TEMPFILE] [N TOTAL] into this buffer's *run* buffer",
     ),
 ];
 
@@ -227,10 +227,16 @@ fn run_command(
     let cmd = args
         .first()
         .filter(|c| !c.trim().is_empty())
-        .ok_or("usage: shell.run_command COMMAND [TEMPFILE] [N]")?
+        .ok_or("usage: shell.run_command COMMAND [TEMPFILE] [N TOTAL]")?
         .clone();
     let cleanup = args.get(1).filter(|p| !p.is_empty()).map(PathBuf::from);
     let first_chunk = args.get(2).is_none_or(|n| n == "1");
+    // several chunks run in parallel: each gets a header, so its output has
+    // its own place and you can tell which selection printed what
+    let header = match (args.get(2), args.get(3)) {
+        (Some(n), Some(total)) if total != "1" => Some(format!("── {n}/{total} ──\n")),
+        _ => None,
+    };
     let mut ed = rt.editor.borrow_mut();
     let src = ed.buffer().id;
     let cwd = buffer_cwd(&ed, src);
@@ -262,6 +268,11 @@ fn run_command(
                 ed.apply_to(v, Transaction::change(&doc, [(0, doc.len_chars(), None)]));
             }
         }
+    }
+    if let (Some(h), Some(v)) = (&header, ed.view_for_buffer(out)) {
+        let doc = ed.buffers[&out].text.clone();
+        let end = doc.len_chars();
+        ed.apply_to(v, Transaction::change(&doc, [(end, end, Some(h.clone()))]));
     }
     let end = ed.buffers[&out].text.len_chars();
     let mark = ed.buffers.get_mut(&out).unwrap().marks.add(end, end);

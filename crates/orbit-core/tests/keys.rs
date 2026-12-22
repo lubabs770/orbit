@@ -382,6 +382,18 @@ fn marks_follow_edits() {
         Some((4, 7)),
         "undo maps marks back"
     );
+    let point = ed.buffer_mut().marks.add(4, 4); // just before "def"
+    feed(&mut ed, "wwiZ<esc>");
+    assert_eq!(
+        ed.text().to_string(),
+        "abc Zdef",
+        "typed exactly at the mark"
+    );
+    assert_eq!(
+        ed.buffer().marks.get(point),
+        Some((4, 4)),
+        "an empty mark stays before text typed at it"
+    );
     feed(&mut ed, "%d");
     assert_eq!(
         ed.buffer().marks.get(id),
