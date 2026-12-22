@@ -149,6 +149,9 @@ open, `<esc>` to cancel. To use your own `fzf` for matching, set
 
 Every key runs a named command, and `:` accepts any command name, so
 `:move.down` works like `j`. `orbit ctl commands` lists them all.
+`Tab` completes the command name, or the path after `:e`, `:w`, `:cd` and
+`:source`; with several matches it fills in what they share, then steps
+through them (`Shift-Tab` goes back), listed in the panel below.
 
 Press `<space>` and wait: a panel lists what can follow. The delay is
 `which_key_delay_ms` (400 by default); `which_key = false` turns it off.

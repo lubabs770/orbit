@@ -196,7 +196,14 @@ fn main_loop(app: &App) -> Result<(), String> {
             let which_key = {
                 let ed = app.rt.editor.borrow();
                 let delay = Duration::from_millis(ed.options.which_key_delay_ms);
+                let matches = ed
+                    .prompt
+                    .as_ref()
+                    .map(|p| p.matches.clone())
+                    .unwrap_or_default();
                 match (ed.options.which_key, pending_since, ed.pending_choices()) {
+                    // `Tab` at the `:` prompt: what it can complete to
+                    _ if !matches.is_empty() => Some(matches),
                     (true, Some(t), Some(choices)) if now.duration_since(t) >= delay => Some(
                         choices
                             .into_iter()
