@@ -416,6 +416,8 @@ pub struct Options {
     pub panel_max_height: u16,
     /// Where command output and process buffers open: "below" or "right".
     pub output_split: String,
+    /// Folder names that aren't real paths are looked up with zoxide.
+    pub zoxide: bool,
     pub line_numbers: LineNumbers,
     pub soft_wrap: bool,
     pub buffer_tabs: bool,
@@ -459,6 +461,7 @@ impl Default for Options {
             which_key_delay_ms: 400,
             panel_max_height: 12,
             output_split: "below".into(),
+            zoxide: true,
             line_numbers: LineNumbers::Absolute,
             soft_wrap: false,
             buffer_tabs: false,

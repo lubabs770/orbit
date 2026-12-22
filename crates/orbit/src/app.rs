@@ -116,6 +116,8 @@ impl App {
             ed.commands
                 .define(name, desc, Handler::Host(name.to_string()));
         }
+        // --clean leaves your zoxide database alone too
+        ed.options.zoxide = !opts.clean;
         let rt = Runtime::new(Rc::new(RefCell::new(ed))).map_err(|e| e.to_string())?;
         let mut theme_dirs = Vec::new();
         if let (false, Some(c)) = (opts.clean, &opts.config_dir) {

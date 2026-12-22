@@ -18,6 +18,7 @@ pub mod recovery;
 pub mod rpc;
 pub mod run;
 pub mod shell;
+pub mod zoxide;
 
 use std::path::Path;
 

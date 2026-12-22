@@ -251,6 +251,14 @@ The shell and the buffer are one thing. Type a command on a line, press
 
 Every buffer has its own working folder: its file's folder, until you
 change it with `:cd`, or by running a line that is just `cd somewhere`.
+If [zoxide](https://github.com/ajeetdsouza/zoxide) is installed, a name
+that isn't a folder is looked up there (`:cd orbit` goes to your most-used
+match, as `z orbit` would), and so is a bare name after `:e` that doesn't
+exist (`:e ./notes` still makes a new file). Folders you visit in Orbit
+are added to zoxide. `zoxide = false` turns this off.
+
+Output and `:term` open below the buffer you're in;
+`orbit.option.set("output_split", "right")` puts them beside it.
 
 With several selections, each one gets its own process, all running at
 once (at most one per CPU core; the rest wait their turn).

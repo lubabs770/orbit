@@ -196,7 +196,18 @@ fn apply_rev(ed: &mut Editor, buf: BufferId, txn: Transaction) -> Option<usize> 
     (after <= before + 1).then_some(before)
 }
 
-fn resolve_dir(base: &Path, arg: &str) -> Result<PathBuf, String> {
+/// The folder `arg` names from `base`; with `zoxide`, a name that isn't one
+/// is looked up there, and the folder found is added to it.
+fn resolve_dir(base: &Path, arg: &str, zoxide: bool) -> Result<PathBuf, String> {
+    let found = real_dir(base, arg)
+        .or_else(|e| zoxide.then(|| crate::zoxide::query(arg)).flatten().ok_or(e))?;
+    if zoxide {
+        crate::zoxide::add(&found);
+    }
+    Ok(found)
+}
+
+fn real_dir(base: &Path, arg: &str) -> Result<PathBuf, String> {
     let arg = arg.trim();
     let p = match arg.strip_prefix('~') {
         Some(rest) => std::env::var_os("HOME")
@@ -327,7 +338,8 @@ pub fn run(
                 ed.info(base.display().to_string());
                 return Some(Ok(()));
             }
-            resolve_dir(&base, &arg).map(|d| {
+            let z = ed.options.zoxide;
+            resolve_dir(&base, &arg, z).map(|d| {
                 ed.info(format!("cwd: {}", d.display()));
                 ed.buffer_mut().cwd = Some(d);
             })
@@ -369,7 +381,7 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
     // `cd X` changes the buffer's folder instead of running a shell
     if let [(c, _, _)] = cmds.as_slice() {
         if let Some(dir) = as_cd(c) {
-            let d = resolve_dir(&cwd, dir)?;
+            let d = resolve_dir(&cwd, dir, ed.options.zoxide)?;
             ed.info(format!("cwd: {}", d.display()));
             ed.buffer_mut().cwd = Some(d);
             return Ok(());

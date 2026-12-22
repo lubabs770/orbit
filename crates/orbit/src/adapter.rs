@@ -132,6 +132,12 @@ pub fn open(
         .find(|(_, l)| l.adapter == adapter && l.arg == arg)
         .map(|(b, _)| *b);
     let c = ctx(rt, adapter, arg, existing)?;
+    if adapter == "dir" && rt.editor.borrow().options.zoxide {
+        let d = Path::new(arg);
+        if d.is_absolute() && d.is_dir() {
+            crate::zoxide::add(d);
+        }
+    }
     let list: Function = spec
         .get("list")
         .map_err(|_| format!("adapter {adapter} has no list function"))?;
@@ -354,7 +360,15 @@ fn absolute(p: &str) -> PathBuf {
 
 /// Opens `path`: a folder as a listing, anything else as a file.
 pub fn open_path(rt: &Runtime, adapters: &RefCell<Adapters>, path: &str) -> Result<(), String> {
-    let abs = absolute(path);
+    let mut abs = absolute(path);
+    // a bare name that isn't there (no `.`, `/` or `~`: `:e ./notes` makes
+    // a new file) may be a folder zoxide knows
+    let bare = !path.contains(['.', '/', '\\', '~']);
+    if bare && !abs.exists() && rt.editor.borrow().options.zoxide {
+        if let Some(d) = crate::zoxide::query(path) {
+            abs = d;
+        }
+    }
     if abs.is_dir() {
         return open(rt, adapters, "dir", &abs.display().to_string(), None).map(|_| ());
     }
