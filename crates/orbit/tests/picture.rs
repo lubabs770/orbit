@@ -44,10 +44,9 @@ fn a_picture_opens_as_its_description_and_is_never_written_over() {
         assert!(ed.buffer().path.is_none(), "no path, so :w can't write it");
         let line = ed.text().char_to_line(ed.selection().primary().head);
         let cursor_line = ed.text().line(line).to_string();
-        assert!(
-            cursor_line.contains(&png.display().to_string()),
-            "{cursor_line}"
-        );
+        // (by name: Windows' temp folder can be spelled two ways)
+        assert!(cursor_line.contains("sunset.png"), "{cursor_line}");
+        assert!(!cursor_line.starts_with("sunset"), "opener: {cursor_line}");
         assert!(!ed.buffer().unsaved(), "closing doesn't ask");
     }
     // the same picture again: the same buffer
