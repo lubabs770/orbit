@@ -35,6 +35,7 @@ orbit.command.run("move.word.next_start")              -- any command, by name
 orbit.command.run("file.open", { "README.md" })        -- args
 orbit.command.run("move.down", nil, { count = 3 })     -- count
 orbit.command.list()                                   -- { {name=, desc=}, ... }
+orbit.command.await_char("surround.add")  -- the next typed character runs it, as ctx.args[1]
 ```
 Everything a command does is one undo step, including edits made by
 commands it runs and by hooks it triggers. A failing `command.run` raises a
@@ -99,7 +100,7 @@ orbit.option.get("which_key_delay_ms")   -- 400
 `soft_wrap`, `buffer_tabs`, `picker_backend` (`"nucleo" "fzf"`), `cursor_trail`, `cursor_trail_len`, `cursor_trail_ms`,
 `mouse`, `tab_width`, `scrolloff`, `shell_output` (`"inline" "buffer"
 "buffer-background" "replace"`), `shell_stream`, `diagnostics` (`"sign" "default" "inline"`),
-`format_on_save`, `completion_auto`.
+`format_on_save`, `completion_auto`, `auto_pairs`, `git_blame_inline`.
 
 ## Misc
 ```lua
@@ -131,3 +132,14 @@ Commands: `lsp.hover`, `lsp.definition`, `lsp.type_definition`,
 `lsp.code_actions`, `lsp.format`, `lsp.complete`, `lsp.signature`,
 `lsp.restart`, `diagnostics.next`, `diagnostics.prev`, `diagnostics.picker`,
 `diagnostics.workspace`, `diagnostics.show`, `health`.
+
+## Pairs, surround, git
+```lua
+orbit.pairs("py", "()[]{}\"\"''")   -- auto-pairs for .py files ("" ext = every other file)
+orbit.git.hunks()                   -- { {kind="added"|"changed"|"removed", first=, last=, old=}, ... }
+orbit.git.blame(line)               -- {commit=, author=, date=, summary=, committed=} (runs git now)
+```
+Commands: `surround.add`, `surround.delete`, `surround.replace`,
+`surround.select_inside`, `surround.select_around`, `surround.match`,
+`git.next_hunk`, `git.prev_hunk`, `git.reset_hunk`, `git.blame_line`,
+`git.blame`, `git.refresh`.

@@ -60,6 +60,12 @@ pub struct Buffer {
     pub diagnostics: Vec<crate::diagnostics::Diagnostic>,
     /// Bumped on every change to `text` (language servers track it).
     pub version: u64,
+    /// Changes against the git index.
+    pub git_hunks: Vec<crate::diagnostics::Hunk>,
+    /// Blame per line ("author, date · summary"), when git_blame_inline,
+    /// for the text at `blame_version`.
+    pub blame: Vec<String>,
+    pub blame_version: u64,
 }
 
 /// Ranges that follow the text as it changes, like selections do. Text
@@ -313,6 +319,10 @@ pub struct Options {
     pub format_on_save: bool,
     /// Open the completion list while typing (else only on `<C-x>`).
     pub completion_auto: bool,
+    /// Typing an opener inserts its closer (see `pairs`).
+    pub auto_pairs: bool,
+    /// Blame for the cursor line, after its text.
+    pub git_blame_inline: bool,
 }
 
 pub const DIAGNOSTICS_MODES: [&str; 3] = ["sign", "default", "inline"];
@@ -341,11 +351,15 @@ impl Default for Options {
             diagnostics: "default".into(),
             format_on_save: true,
             completion_auto: true,
+            auto_pairs: true,
+            git_blame_inline: false,
         }
     }
 }
 
 pub struct Editor {
+    /// Auto-pairs per file extension, as "()[]..."; "" is the fallback.
+    pub pairs: HashMap<String, String>,
     pub buffers: BTreeMap<BufferId, Buffer>,
     pub views: BTreeMap<ViewId, View>,
     pub layout: Layout,
@@ -385,6 +399,7 @@ impl Editor {
     /// An editor with one scratch buffer and view, and the native commands.
     pub fn new() -> Self {
         let mut ed = Editor {
+            pairs: crate::pairs::defaults(),
             buffers: BTreeMap::new(),
             views: BTreeMap::new(),
             layout: Layout::new(0),
@@ -446,6 +461,9 @@ impl Editor {
                 marks: Marks::default(),
                 cwd: None,
                 diagnostics: Vec::new(),
+                git_hunks: Vec::new(),
+                blame: Vec::new(),
+                blame_version: 0,
                 version: 0,
             },
         );
@@ -848,7 +866,7 @@ impl Editor {
             }
             if let KeyCode::Char(c) = key.code {
                 if !key.mods.ctrl && !key.mods.alt {
-                    self.insert_text(&c.to_string());
+                    crate::pairs::type_char(self, c);
                     return Dispatch::Handled;
                 }
             }
@@ -898,7 +916,9 @@ impl Editor {
                         })
                         .collect();
                     if !text.is_empty() {
-                        self.insert_text(&text);
+                        for c in text.chars() {
+                            crate::pairs::type_char(self, c);
+                        }
                         return Dispatch::Handled;
                     }
                 }
@@ -1010,6 +1030,7 @@ impl Editor {
             "jobs" => "shell.jobs",
             "health" | "checkhealth" => "health",
             "format" | "fmt" => "lsp.format",
+            "blame" => "git.blame",
             "lsp-restart" => "lsp.restart",
             "rename" => return Ok(whole_rest("lsp.rename")),
             "pipe" => return Ok(whole_rest("shell.pipe")),

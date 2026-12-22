@@ -88,6 +88,27 @@ The system clipboard uses `pbcopy`/`pbpaste` on macOS, `wl-copy`, `xclip`
 or `xsel` on Linux, and `clip.exe` on Windows. Over SSH, copying falls back
 to the terminal's OSC 52 clipboard if no tool is found.
 
+### Pairs and surround
+
+Typing `(` inserts `()` with the cursor between; typing `)` in front of a
+`)` steps over it; backspace between an empty pair deletes both. Quotes
+pair only before a space, the end of the line or a closer, and never right
+after a letter (`don't` stays as typed). It works at every cursor.
+`orbit.option.set("auto_pairs", false)` turns it off;
+`orbit.pairs("py", "()[]{}\"\"''")` sets the pairs for one file extension
+(`""` for all others). Rust and Lisp files don't pair `'`.
+
+| Keys | What |
+| --- | --- |
+| `ms(` | surround every selection with `()` |
+| `md(` | delete the nearest `()` around each selection |
+| `mr([` | replace the nearest `()` with `[]` |
+| `mi(` `ma(` | select inside / around the nearest `()` |
+| `mm` | jump to the matching bracket |
+
+Any of `( ) [ ] { } < > " ' `` ` `` names a pair. Surround is Lua:
+`runtime/lua/surround.lua`.
+
 ### The undo tree
 
 Every command is one undo step. Undoing and then editing does not lose the
@@ -168,7 +189,8 @@ Options: `theme`, `theme_background`, `which_key`, `which_key_delay_ms`,
 `picker_backend` (`nucleo`/`fzf`), `cursor_trail`, `cursor_trail_len`,
 `cursor_trail_ms`, `mouse`, `tab_width`, `scrolloff`, `shell_output`,
 `shell_stream` (see section 10), `diagnostics`, `format_on_save`,
-`completion_auto` (section 11).
+`completion_auto` (section 11), `auto_pairs` (section 5), `git_blame_inline`
+(section 12).
 
 Try things live: `:lua orbit.option.set("soft_wrap", true)`, or
 `:source ~/.config/orbit/init.lua` after editing your config.
@@ -183,17 +205,15 @@ There is no plugin manager. A plugin is a Lua file in
 keymap, statusline and which-key are Lua in `runtime/lua/`: read them, copy
 them, override them.
 
-Three examples ship in [`examples/`](../examples), each tested in CI:
+Two examples ship in [`examples/`](../examples), each tested in CI (the
+built-in surround, `runtime/lua/surround.lua`, is a third worth reading):
 
-- `surround.lua`: `<space>s(` wraps every selection in `()`, `<space>sd`
-  removes the surrounding pair.
 - `trim-whitespace.lua`: `:trim` strips trailing whitespace in one undo
   step; optional trim on save.
 - `word-count.lua`: a word count in the statusline and `:words`.
 
 ```lua
 -- init.lua
-require("surround")
 require("trim-whitespace").on_save = true
 require("word-count")
 ```
@@ -313,7 +333,26 @@ orbit.formatters.zig = "zig fmt --stdin"
 orbit.linters.py = { cmd = "ruff check --output-format concise %f" }
 ```
 
-## 12. Scripting from outside: `orbit ctl`
+## 12. Git
+
+In a git repository, the gutter marks lines changed against the index:
+a bar for added (`diff.plus`) and changed (`diff.delta`) lines, `▔` where
+lines were removed (`diff.minus`). Orbit runs the `git` command when a file
+is opened or saved and when the terminal regains focus; without git on
+PATH nothing shows.
+
+| Keys | What |
+| --- | --- |
+| `]g` `[g` | next / previous change |
+| `<space>gr` | reset the change under the cursor to the index's text |
+| `<space>gb` | who last changed this line |
+| `:blame` | the whole file's blame, in a buffer |
+
+`orbit.option.set("git_blame_inline", true)` shows the cursor line's blame
+after its text. Staging and commits are left to a future git plugin; Lua
+has `orbit.git.hunks()` and `orbit.git.blame(line)` to build one.
+
+## 13. Scripting from outside: `orbit ctl`
 
 Each running Orbit listens on a private local socket and sets
 `ORBIT_SOCKET` for programs started from it. `orbit ctl` talks to it (the
@@ -331,14 +370,14 @@ The protocol is JSON-RPC 2.0, one object per line. Methods: `state.get`,
 `command.list`, `command.run`, `buffer.read`, `buffer.edit`,
 `selection.set`, `events.subscribe`. Offsets are bytes.
 
-## 13. Crash recovery
+## 14. Crash recovery
 
 If Orbit crashes it restores your terminal and saves unsaved buffers to
 `~/.local/state/orbit/recovery` (private to you). On the next start it
 tells you; `:recover` opens them (with their original paths, marked
 unsaved) and `:recover-clear` deletes them.
 
-## 14. Troubleshooting
+## 15. Troubleshooting
 
 | Symptom | Try |
 | --- | --- |

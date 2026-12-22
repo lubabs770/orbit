@@ -37,20 +37,6 @@ fn last_message(rt: &Runtime) -> String {
 }
 
 #[test]
-fn surround_wraps_every_selection_in_one_undo_step() {
-    let rt = with_example("#[foo|]# #[bar|]#", "surround.lua");
-    feed(&rt, "<space>s(");
-    assert_eq!(text(&rt), "(foo) (bar)");
-    feed(&rt, "u");
-    assert_eq!(text(&rt), "foo bar");
-    feed(&rt, "U");
-    feed(&rt, "<space>sd");
-    assert_eq!(text(&rt), "foo bar");
-    feed(&rt, "<space>s\"");
-    assert_eq!(text(&rt), "\"foo\" \"bar\"");
-}
-
-#[test]
 fn trim_removes_trailing_whitespace() {
     let rt = with_example("#[a|]#  \nb\t\nc", "trim-whitespace.lua");
     feed(&rt, ":trim<ret>");

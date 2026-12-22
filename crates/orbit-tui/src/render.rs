@@ -406,7 +406,8 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
     let total_lines = orbit_core::movement::line_count(t).max(1);
     let opts = &ed.options;
     let gutter_w: u16 = match opts.line_numbers {
-        LineNumbers::Off => 1,
+        // the sign column plus the git column
+        LineNumbers::Off => 2,
         _ => total_lines.to_string().len() as u16 + 2,
     };
     if r.width <= gutter_w || r.height == 0 {
@@ -470,6 +471,8 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             .map(|(a, z, d)| (a, z.max(a + 1), diag_style(th, d.severity)))
             .collect()
     };
+    // git changes: a bar in the gutter's last column
+    let hunks = b.hunk_lines();
     let tab = opts.tab_width.max(1) as usize;
     let mut row = 0u16;
     let mut line = first_line;
@@ -490,6 +493,14 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             text(buf, r.x + 1, y, tx, &s, st);
         }
         let line_diag = worst.iter().find(|(l, _)| *l == line).map(|(_, d)| *d);
+        if let Some((_, _, h)) = hunks.iter().find(|(f, l, _)| *f <= line && line <= *l) {
+            let mark = match h.kind {
+                orbit_core::diagnostics::HunkKind::Removed => "▔",
+                _ => "▎",
+            };
+            let st = base.patch(style(th.get(h.kind.scope())));
+            put(buf, r.x + gutter_w - 1, y, mark, st);
+        }
         if let Some(d) = line_diag {
             let st = base.patch(style(th.get(d.severity.scope())));
             put(buf, r.x, y, d.severity.sign(), st);
@@ -622,6 +633,14 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                     let msg = d.message.lines().next().unwrap_or("");
                     let st = base.patch(style(th.get(d.severity.scope())));
                     text(buf, tx + c as u16, r.y + row_m, tx + tw, msg, st);
+                }
+            }
+        } else if opts.git_blame_inline && line == cursor_line && focused {
+            let current = b.blame_version == b.version;
+            if let Some(blame) = b.blame.get(line).filter(|s| current && !s.is_empty()) {
+                if let Some(c) = (x + 3).checked_sub(v.scroll.1).filter(|c| *c < tw as usize) {
+                    let st = base.patch(style(th.get("comment")));
+                    text(buf, tx + c as u16, r.y + row, tx + tw, blame, st);
                 }
             }
         }
@@ -768,6 +787,28 @@ mod tests {
         ed.options.diagnostics = "sign".into();
         let r = rows(&render(&ed, 30, 4, None));
         assert!(!r[1].contains("no foo"));
+    }
+
+    #[test]
+    fn git_markers_in_the_gutter() {
+        let mut ed = editor("a\nb\nc\n");
+        ed.buffer_mut().set_hunks(vec![
+            (
+                1,
+                1,
+                orbit_core::diagnostics::HunkKind::Changed,
+                "B\n".into(),
+            ),
+            (
+                2,
+                0,
+                orbit_core::diagnostics::HunkKind::Removed,
+                "gone\n".into(),
+            ),
+        ]);
+        let r = rows(&render(&ed, 20, 5, None));
+        assert!(r[1].starts_with(" 2▎b"), "{:?}", r[1]);
+        assert!(r[2].starts_with(" 3▔c"), "{:?}", r[2]);
     }
 
     #[test]
