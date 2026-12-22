@@ -9,6 +9,7 @@ pub mod history;
 pub mod keymap;
 pub mod layout;
 pub mod movement;
+pub mod pairs;
 pub mod save;
 pub mod selection;
 pub mod syntax;

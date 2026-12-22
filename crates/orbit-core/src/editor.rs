@@ -313,6 +313,8 @@ pub struct Options {
     pub format_on_save: bool,
     /// Open the completion list while typing (else only on `<C-x>`).
     pub completion_auto: bool,
+    /// Typing an opener inserts its closer (see `pairs`).
+    pub auto_pairs: bool,
 }
 
 pub const DIAGNOSTICS_MODES: [&str; 3] = ["sign", "default", "inline"];
@@ -341,11 +343,14 @@ impl Default for Options {
             diagnostics: "default".into(),
             format_on_save: true,
             completion_auto: true,
+            auto_pairs: true,
         }
     }
 }
 
 pub struct Editor {
+    /// Auto-pairs per file extension, as "()[]..."; "" is the fallback.
+    pub pairs: HashMap<String, String>,
     pub buffers: BTreeMap<BufferId, Buffer>,
     pub views: BTreeMap<ViewId, View>,
     pub layout: Layout,
@@ -385,6 +390,7 @@ impl Editor {
     /// An editor with one scratch buffer and view, and the native commands.
     pub fn new() -> Self {
         let mut ed = Editor {
+            pairs: crate::pairs::defaults(),
             buffers: BTreeMap::new(),
             views: BTreeMap::new(),
             layout: Layout::new(0),
@@ -848,7 +854,7 @@ impl Editor {
             }
             if let KeyCode::Char(c) = key.code {
                 if !key.mods.ctrl && !key.mods.alt {
-                    self.insert_text(&c.to_string());
+                    crate::pairs::type_char(self, c);
                     return Dispatch::Handled;
                 }
             }

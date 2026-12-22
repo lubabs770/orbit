@@ -1047,7 +1047,7 @@ fn insert_delete(e: &mut Editor, forward: bool) -> R {
             if forward {
                 (c, next_grapheme(ts, c))
             } else {
-                (prev_grapheme(ts, c), c)
+                crate::pairs::backspace_span(e, ts, c).unwrap_or((prev_grapheme(ts, c), c))
             }
         })
         .filter(|(a, b)| a < b)

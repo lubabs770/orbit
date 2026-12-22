@@ -341,6 +341,24 @@ pub(crate) fn install(runtime: &Rc<Runtime>) -> mlua::Result<()> {
         )?;
     }
     orbit.set("option", option)?;
+    {
+        // orbit.pairs(ext, "()[]{}") sets the auto-pairs for files ending in
+        // .ext ("" for every other file); "" as pairs turns them off there
+        let w = w.clone();
+        orbit.set(
+            "pairs",
+            lua.create_function(move |_, (ext, pairs): (String, String)| {
+                if pairs.chars().count() % 2 != 0 {
+                    return Err(err(
+                        "pairs: give an even number of characters, opener then closer",
+                    ));
+                }
+                let rt = rt(&w)?;
+                ed(&rt)?.pairs.insert(ext, pairs);
+                Ok(())
+            })?,
+        )?;
+    }
 
     // ---- misc
     {
@@ -486,6 +504,7 @@ fn set_option(e: &mut Editor, name: &str, v: Value) -> mlua::Result<()> {
         }
         "format_on_save" => o.format_on_save = as_bool(&v)?,
         "completion_auto" => o.completion_auto = as_bool(&v)?,
+        "auto_pairs" => o.auto_pairs = as_bool(&v)?,
         other => return Err(err(format!("unknown option {other:?}"))),
     }
     Ok(())
@@ -524,6 +543,7 @@ fn get_option(lua: &Lua, e: &Editor, name: &str) -> mlua::Result<Value> {
         "diagnostics" => s(&o.diagnostics)?,
         "format_on_save" => Value::Boolean(o.format_on_save),
         "completion_auto" => Value::Boolean(o.completion_auto),
+        "auto_pairs" => Value::Boolean(o.auto_pairs),
         other => return Err(err(format!("unknown option {other:?}"))),
     })
 }
