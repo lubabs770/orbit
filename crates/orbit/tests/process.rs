@@ -289,7 +289,9 @@ fn closing_a_shell_stops_its_background_jobs() {
     let a = app();
     let marker = std::env::temp_dir().join(format!("orbit-bg-{}", std::process::id()));
     let _ = std::fs::remove_file(&marker);
-    open(&a, "sh -i");
+    // bash, which passes a hangup on to its jobs (as a closing terminal
+    // relies on); dash, Ubuntu's sh, doesn't, here or in a terminal
+    open(&a, "bash -i");
     std::thread::sleep(Duration::from_millis(300));
     a.poll();
     let job = format!("(sleep 1; touch {}) &", marker.display());
