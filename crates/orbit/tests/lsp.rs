@@ -279,3 +279,55 @@ fn real_clangd_smoke() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore]
+fn repro_wq_with_clangd() {
+    let app = App::new(AppOptions {
+        clean: true,
+        config_dir: None,
+        runtime_dir: default_runtime_dir(),
+        palette: None,
+    })
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("orbit-wq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("foarek.c");
+    std::fs::write(
+        &main,
+        "#include <stdio.h>\n\n\nint main(void){\n\nprintf(\"hello\");\n\nreturn 0;\n}\n",
+    )
+    .unwrap();
+    app.open_files(std::slice::from_ref(&main));
+    std::thread::sleep(Duration::from_secs(3));
+    app.poll();
+    feed(&app, "5ggoprin");
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        app.poll();
+    }
+    eprintln!(
+        "popup open: {:?} mode={:?}",
+        app.rt.editor.borrow().popup.is_some(),
+        app.rt.editor.borrow().mode
+    );
+    feed(&app, "<esc>");
+    eprintln!(
+        "after esc: popup={:?} mode={:?}",
+        app.rt.editor.borrow().popup.is_some(),
+        app.rt.editor.borrow().mode
+    );
+    feed(&app, ":wq<ret>");
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        app.poll();
+    }
+    let ed = app.rt.editor.borrow();
+    let msgs: Vec<String> = ed.messages.iter().map(|m| m.text.clone()).collect();
+    eprintln!(
+        "quit={} modified={} disk={:?}\nmsgs={msgs:#?}",
+        ed.should_quit,
+        ed.buffer().modified,
+        std::fs::read_to_string(&main).unwrap()
+    );
+}

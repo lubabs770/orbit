@@ -159,16 +159,36 @@ pub enum LanguageId {
     Toml,
     Json,
     Markdown,
+    C,
+    Cpp,
+    JavaScript,
+    TypeScript,
+    Tsx,
+    Go,
+    Bash,
+    Html,
+    Css,
+    Yaml,
 }
 
 impl LanguageId {
-    pub const ALL: [LanguageId; 6] = [
+    pub const ALL: [LanguageId; 16] = [
         LanguageId::Rust,
         LanguageId::Lua,
         LanguageId::Python,
         LanguageId::Toml,
         LanguageId::Json,
         LanguageId::Markdown,
+        LanguageId::C,
+        LanguageId::Cpp,
+        LanguageId::JavaScript,
+        LanguageId::TypeScript,
+        LanguageId::Tsx,
+        LanguageId::Go,
+        LanguageId::Bash,
+        LanguageId::Html,
+        LanguageId::Css,
+        LanguageId::Yaml,
     ];
 
     pub fn name(self) -> &'static str {
@@ -179,6 +199,16 @@ impl LanguageId {
             LanguageId::Toml => "toml",
             LanguageId::Json => "json",
             LanguageId::Markdown => "markdown",
+            LanguageId::C => "c",
+            LanguageId::Cpp => "cpp",
+            LanguageId::JavaScript => "javascript",
+            LanguageId::TypeScript => "typescript",
+            LanguageId::Tsx => "tsx",
+            LanguageId::Go => "go",
+            LanguageId::Bash => "bash",
+            LanguageId::Html => "html",
+            LanguageId::Css => "css",
+            LanguageId::Yaml => "yaml",
         }
     }
 
@@ -202,6 +232,16 @@ impl LanguageId {
             "toml" => Some(LanguageId::Toml),
             "json" => Some(LanguageId::Json),
             "md" | "markdown" => Some(LanguageId::Markdown),
+            "c" | "h" => Some(LanguageId::C),
+            "cc" | "cpp" | "cxx" | "c++" | "hh" | "hpp" | "hxx" => Some(LanguageId::Cpp),
+            "js" | "mjs" | "cjs" | "jsx" => Some(LanguageId::JavaScript),
+            "ts" | "mts" | "cts" => Some(LanguageId::TypeScript),
+            "tsx" => Some(LanguageId::Tsx),
+            "go" => Some(LanguageId::Go),
+            "sh" | "bash" | "zsh" => Some(LanguageId::Bash),
+            "html" | "htm" => Some(LanguageId::Html),
+            "css" => Some(LanguageId::Css),
+            "yaml" | "yml" => Some(LanguageId::Yaml),
             _ => None,
         }
     }
@@ -212,6 +252,13 @@ impl LanguageId {
             Some(LanguageId::Python)
         } else if l.contains("lua") {
             Some(LanguageId::Lua)
+        } else if l.contains("node") {
+            Some(LanguageId::JavaScript)
+        } else if ["sh", "bash", "zsh"]
+            .iter()
+            .any(|s| l.split(['/', ' ']).any(|w| w == *s))
+        {
+            Some(LanguageId::Bash)
         } else {
             None
         }
@@ -236,17 +283,54 @@ impl LanguageId {
             LanguageId::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
             LanguageId::Json => tree_sitter_json::LANGUAGE.into(),
             LanguageId::Markdown => tree_sitter_md::LANGUAGE.into(),
+            LanguageId::C => tree_sitter_c::LANGUAGE.into(),
+            LanguageId::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+            LanguageId::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
+            LanguageId::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            LanguageId::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            LanguageId::Go => tree_sitter_go::LANGUAGE.into(),
+            LanguageId::Bash => tree_sitter_bash::LANGUAGE.into(),
+            LanguageId::Html => tree_sitter_html::LANGUAGE.into(),
+            LanguageId::Css => tree_sitter_css::LANGUAGE.into(),
+            LanguageId::Yaml => tree_sitter_yaml::LANGUAGE.into(),
         }
     }
 
-    fn highlights_source(self) -> &'static str {
+    /// The highlight query. C++ and TypeScript ship only what they add
+    /// to their base language, so the base's query goes first.
+    fn highlights_source(self) -> String {
+        let js = || {
+            [
+                tree_sitter_javascript::HIGHLIGHT_QUERY,
+                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
+            ]
+            .concat()
+        };
         match self {
-            LanguageId::Rust => tree_sitter_rust::HIGHLIGHTS_QUERY,
-            LanguageId::Lua => tree_sitter_lua::HIGHLIGHTS_QUERY,
-            LanguageId::Python => tree_sitter_python::HIGHLIGHTS_QUERY,
-            LanguageId::Toml => tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
-            LanguageId::Json => tree_sitter_json::HIGHLIGHTS_QUERY,
-            LanguageId::Markdown => MARKDOWN_BLOCK_HIGHLIGHTS,
+            LanguageId::Rust => tree_sitter_rust::HIGHLIGHTS_QUERY.into(),
+            LanguageId::Lua => tree_sitter_lua::HIGHLIGHTS_QUERY.into(),
+            LanguageId::Python => tree_sitter_python::HIGHLIGHTS_QUERY.into(),
+            LanguageId::Toml => tree_sitter_toml_ng::HIGHLIGHTS_QUERY.into(),
+            LanguageId::Json => tree_sitter_json::HIGHLIGHTS_QUERY.into(),
+            LanguageId::Markdown => MARKDOWN_BLOCK_HIGHLIGHTS.into(),
+            LanguageId::C => tree_sitter_c::HIGHLIGHT_QUERY.into(),
+            LanguageId::Cpp => [
+                tree_sitter_c::HIGHLIGHT_QUERY,
+                tree_sitter_cpp::HIGHLIGHT_QUERY,
+            ]
+            .concat(),
+            LanguageId::JavaScript => js(),
+            LanguageId::TypeScript => [
+                tree_sitter_javascript::HIGHLIGHT_QUERY,
+                tree_sitter_typescript::HIGHLIGHTS_QUERY,
+            ]
+            .concat(),
+            LanguageId::Tsx => js() + tree_sitter_typescript::HIGHLIGHTS_QUERY,
+            LanguageId::Go => tree_sitter_go::HIGHLIGHTS_QUERY.into(),
+            LanguageId::Bash => tree_sitter_bash::HIGHLIGHT_QUERY.into(),
+            LanguageId::Html => tree_sitter_html::HIGHLIGHTS_QUERY.into(),
+            LanguageId::Css => tree_sitter_css::HIGHLIGHTS_QUERY.into(),
+            LanguageId::Yaml => tree_sitter_yaml::HIGHLIGHTS_QUERY.into(),
         }
     }
 
@@ -256,7 +340,7 @@ impl LanguageId {
         let all = QUERIES.get_or_init(|| {
             LanguageId::ALL
                 .iter()
-                .map(|l| (*l, Query::new(&l.language(), l.highlights_source()).ok()))
+                .map(|l| (*l, Query::new(&l.language(), &l.highlights_source()).ok()))
                 .collect()
         });
         all.iter()
@@ -412,6 +496,48 @@ impl Syntax {
 mod tests {
     use super::*;
     use crate::transaction::ChangeSet;
+
+    #[test]
+    fn every_language_has_a_working_highlight_query() {
+        let samples = [
+            (LanguageId::C, "int main(void) { return 0; }\n"),
+            (LanguageId::Cpp, "class A { public: int f() const; };\n"),
+            (LanguageId::JavaScript, "const f = () => <div>{1}</div>;\n"),
+            (LanguageId::TypeScript, "let x: number = 1;\n"),
+            (LanguageId::Tsx, "const a: number = <b>1</b>;\n"),
+            (LanguageId::Go, "package main\nfunc main() {}\n"),
+            (LanguageId::Bash, "if true; then echo hi; fi\n"),
+            (LanguageId::Html, "<p class=\"a\">hi</p>\n"),
+            (LanguageId::Css, "a { color: red; }\n"),
+            (LanguageId::Yaml, "key: value # note\n"),
+        ];
+        for l in LanguageId::ALL {
+            if l != LanguageId::Markdown {
+                if let Err(e) = Query::new(&l.language(), &l.highlights_source()) {
+                    panic!("{}: {e:?}", l.name());
+                }
+            }
+        }
+        for (l, src) in samples {
+            let text = Rope::from_str(src);
+            let hl = Syntax::new(l, &text)
+                .unwrap()
+                .highlights(&text, 0..text.len_bytes());
+            assert!(!hl.is_empty(), "{} highlights nothing", l.name());
+        }
+        assert_eq!(
+            LanguageId::from_path(Path::new("foarek.c")),
+            Some(LanguageId::C)
+        );
+        assert_eq!(
+            LanguageId::from_shebang("#!/bin/bash"),
+            Some(LanguageId::Bash)
+        );
+        assert_eq!(
+            LanguageId::from_shebang("#!/usr/bin/env sh"),
+            Some(LanguageId::Bash)
+        );
+    }
 
     #[test]
     fn detects_language_by_extension_and_shebang() {

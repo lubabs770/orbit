@@ -167,6 +167,10 @@ terminal's own 16 colours and background, so Orbit matches whatever your
 terminal is set to. Your own themes go in `~/.config/orbit/themes/` in
 Helix's format; `inherits = "onedark"` extends an existing one.
 
+Syntax highlighting is built in (tree-sitter) for Rust, C, C++, Go, Python,
+Lua, JavaScript, TypeScript and TSX, Bash, HTML, CSS, JSON, TOML, YAML and
+Markdown, including code blocks inside Markdown.
+
 ## 9. Configuration
 
 Config is Lua, in `~/.config/orbit/init.lua` (`$XDG_CONFIG_HOME/orbit`,
