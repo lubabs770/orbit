@@ -412,6 +412,10 @@ pub struct Options {
     pub theme_background: Option<String>,
     pub which_key: bool,
     pub which_key_delay_ms: u64,
+    /// The most rows the which-key and completion panel may take.
+    pub panel_max_height: u16,
+    /// Where command output and process buffers open: "below" or "right".
+    pub output_split: String,
     pub line_numbers: LineNumbers,
     pub soft_wrap: bool,
     pub buffer_tabs: bool,
@@ -453,6 +457,8 @@ impl Default for Options {
             theme_background: None,
             which_key: true,
             which_key_delay_ms: 400,
+            panel_max_height: 12,
+            output_split: "below".into(),
             line_numbers: LineNumbers::Absolute,
             soft_wrap: false,
             buffer_tabs: false,
@@ -1328,6 +1334,17 @@ impl Editor {
         };
         let args = rest.split_whitespace().map(String::from).collect();
         Ok((name.to_string(), args))
+    }
+
+    /// Splits the focused window for output (a command's, a program's):
+    /// below it or to its right, per `output_split`.
+    pub fn split_for_output(&mut self) -> Result<(), String> {
+        let cmd = if self.options.output_split == "right" {
+            "window.split_v"
+        } else {
+            "window.split_h"
+        };
+        self.run_native(cmd, &vec![])
     }
 
     /// The focused buffer's suggestion, if it still applies: same text,

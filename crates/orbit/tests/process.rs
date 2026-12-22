@@ -315,3 +315,36 @@ fn an_exited_buffer_is_plain_text_again() {
     feed(&a, "<ret>x");
     assert!(text(&a).ends_with("\nx"), "{:?}", text(&a));
 }
+
+#[test]
+fn programs_open_below_by_default_or_to_the_right() {
+    let rects = |a: &App| {
+        let ed = a.rt.editor.borrow();
+        let r = orbit_core::Rect {
+            x: 0,
+            y: 0,
+            w: 80,
+            h: 24,
+        };
+        ed.layout
+            .compute(r)
+            .into_iter()
+            .map(|p| p.rect)
+            .collect::<Vec<_>>()
+    };
+    let a = app();
+    open(&a, "cat");
+    let r = rects(&a);
+    assert_eq!(r.len(), 2);
+    assert!(r[0].x == r[1].x && r[0].y != r[1].y, "stacked: {r:?}");
+    let b = app();
+    b.rt.exec("orbit.option.set('output_split', 'right')", "t")
+        .unwrap();
+    open(&b, "cat");
+    let r = rects(&b);
+    assert!(r[0].y == r[1].y && r[0].x != r[1].x, "side by side: {r:?}");
+    assert!(b
+        .rt
+        .exec("orbit.option.set('output_split', 'up')", "t")
+        .is_err());
+}

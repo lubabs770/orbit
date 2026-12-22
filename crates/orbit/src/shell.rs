@@ -378,7 +378,7 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
     match placement {
         "buffer" | "buffer-background" => {
             let back = ed.focus;
-            ed.run_native("window.split_v", &vec![])?;
+            ed.split_for_output()?;
             let mut starts = Vec::new();
             for (cmd, _, _) in cmds {
                 let out = ed.new_buffer(orbit_core::Rope::new(), None);
@@ -753,7 +753,7 @@ fn ai_start(
         };
         if ed.view_for_buffer(out).is_none() {
             let back = ed.focus;
-            ed.run_native("window.split_v", &vec![])?;
+            ed.split_for_output()?;
             ed.show_buffer(out);
             ed.focus = back;
         }
@@ -1009,7 +1009,7 @@ fn run_command(
     if ed.view_for_buffer(out).is_none() {
         // show it beside the source, but keep editing (and re-running) there
         let back = ed.focus;
-        ed.run_native("window.split_v", &vec![])?;
+        ed.split_for_output()?;
         ed.show_buffer(out);
         ed.focus = back;
     }

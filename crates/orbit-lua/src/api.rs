@@ -466,6 +466,14 @@ fn set_option(e: &mut Editor, name: &str, v: Value) -> mlua::Result<()> {
         }
         "which_key" => o.which_key = as_bool(&v)?,
         "which_key_delay_ms" => o.which_key_delay_ms = as_int(&v)?.max(0) as u64,
+        "panel_max_height" => o.panel_max_height = as_int(&v)?.clamp(2, 1000) as u16,
+        "output_split" => {
+            let s = as_str(&v)?;
+            if s != "below" && s != "right" {
+                return Err(err("output_split: \"below\" or \"right\""));
+            }
+            o.output_split = s;
+        }
         "line_numbers" => {
             o.line_numbers = match as_str(&v)?.as_str() {
                 "absolute" => LineNumbers::Absolute,
@@ -534,6 +542,8 @@ fn get_option(lua: &Lua, e: &Editor, name: &str) -> mlua::Result<Value> {
         },
         "which_key" => Value::Boolean(o.which_key),
         "which_key_delay_ms" => Value::Integer(o.which_key_delay_ms as i64),
+        "panel_max_height" => Value::Integer(o.panel_max_height as i64),
+        "output_split" => s(&o.output_split)?,
         "line_numbers" => s(match o.line_numbers {
             LineNumbers::Absolute => "absolute",
             LineNumbers::Relative => "relative",
