@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit, a modal text editor where the shell and the buffer merge</title>
+<meta name="description" content="Orbit is a terminal text editor: Helix-style selections and multiple cursors, shell output streamed into the buffer, and everything scriptable in Lua.">
+<meta name="theme-color" content="#1c2233">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231c2233'/><circle cx='16' cy='16' r='9' fill='none' stroke='%23c9bbff' stroke-width='2.5'/><circle cx='24' cy='9.5' r='3' fill='%23e3b25f'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Schibsted+Grotesk:wght@400;600;650;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="page">
+
+<header class="top">
+  <a class="wordmark" href="/">orbit</a>
+  <nav>
+    <a href="/guide">Docs</a>
+    <a href="/examples">Examples</a>
+    <a href="https://github.com/lubabs770/orbit">GitHub</a>
+  </nav>
+</header>
+
+<main>
+<div class="hero">
+  <h1>Orbit</h1>
+  <p class="lede">A terminal text editor where the shell and the buffer merge. Select, then act, with as many cursors as you like, and change any of it in Lua.</p>
+
+  <div class="editor" role="img" aria-label="An Orbit buffer: the line 'ls crates' was run as a shell command and its output appeared on the lines below it.">
+<pre><span class="ln"><span class="n">1</span><span class="c"># thursday</span></span><span class="ln"><span class="n">2</span></span><span class="ln"><span class="n">3</span><span class="sel">ls crate</span><span class="cur">s</span></span><span class="stream"><span class="ln out-line"><span class="n">4</span><span class="out">orbit</span></span><span class="ln out-line"><span class="n">5</span><span class="out">orbit-core</span></span><span class="ln out-line"><span class="n">6</span><span class="out">orbit-lua</span></span><span class="ln out-line"><span class="n">7</span><span class="out">orbit-tui</span></span><span class="ln out-line"><span class="n">8</span></span><span class="ln out-line"><span class="n">9</span><span>git log --oneline -1</span></span></span></pre>
+    <div class="status"><span class="mode">NOR</span><span>notes.md</span><span class="right">3:9</span></div>
+  </div>
+</div>
+
+<section>
+  <div class="prose">
+    <h2>What it does</h2>
+    <p>Every key runs a named command, and <code>:</code> runs any of them by name. These are the ones that make Orbit different.</p>
+  </div>
+  <dl class="keys">
+    <dt><kbd>x</kbd> <kbd>s</kbd> <kbd>C</kbd></dt>
+    <dd>Select lines, every match of a regex, or add a cursor below. Then delete, change, or pipe them all at once.</dd>
+    <dt><kbd>alt-!</kbd></dt>
+    <dd>Run the line as a shell command. Its output streams into the buffer underneath, as text you can edit, search, and run again.</dd>
+    <dt><kbd>|</kbd></dt>
+    <dd>Pipe each selection through a command and put the result in its place: <code>sort</code>, <code>jq .</code>, anything.</dd>
+    <dt><kbd>-</kbd></dt>
+    <dd>Open a folder as text. Change a name to rename the file, delete a line to delete it, add one to create it. <code>:w</code> applies the lot.</dd>
+    <dt><kbd>:term</kbd></dt>
+    <dd>A REPL, a dev server or a shell in a buffer. Send it the line or selection you're on.</dd>
+    <dt><kbd>space r</kbd></dt>
+    <dd>In markdown, run the code block under the cursor. Its output goes in a block below, folded when it's long.</dd>
+    <dt><kbd>space i</kbd> <kbd>space c</kbd></dt>
+    <dd>Rewrite each selection with an instruction to Claude, OpenAI or a local model, or open a coding agent in a buffer. Nothing is sent until you press one.</dd>
+    <dt><kbd>K</kbd> <kbd>gd</kbd> <kbd>gr</kbd></dt>
+    <dd>Language servers, formatters and linters, found on your PATH. <code>orbit --health</code> lists what it found.</dd>
+  </dl>
+</section>
+
+<section>
+  <div class="prose">
+    <h2>Make it yours</h2>
+    <p>Orbit's own behavior is Lua in <code>runtime/lua/</code>. Read it, copy it into <code>~/.config/orbit/</code>, change it.</p>
+<pre class="code">orbit.option.set("theme", "onedark")
+orbit.keymap.set("normal", "&lt;space&gt;h", function(ctx)
+  orbit.message("hello x" .. ctx.count)
+end, { desc = "say hello" })
+orbit.on("buffer.saved", function(ev)
+  orbit.message("saved " .. ev.buffer:name())
+end)</pre>
+    <p>Other programs can drive a running Orbit too: <code>orbit ctl</code> from scripts, <code>orbit mcp</code> for coding agents. <a href="/examples">See the example plugins</a>.</p>
+  </div>
+</section>
+
+<section id="install">
+  <div class="prose">
+    <h2>Install</h2>
+    <div class="install">
+      <div>
+        <h3>macOS and Linux</h3>
+        <div class="cmd"><code>curl -fsSL https://orbit-editor.pages.dev/install.sh | sh</code><button type="button">Copy</button></div>
+      </div>
+      <div>
+        <h3>Windows (PowerShell)</h3>
+        <div class="cmd"><code>irm https://orbit-editor.pages.dev/install.ps1 | iex</code><button type="button">Copy</button></div>
+      </div>
+      <div>
+        <h3>From source</h3>
+        <div class="cmd"><code>git clone https://github.com/lubabs770/orbit &amp;&amp; cd orbit &amp;&amp; cargo build --release</code><button type="button">Copy</button></div>
+        <p class="muted">Rust 1.90 or newer and a C compiler. Builds and release notes are on <a href="https://github.com/lubabs770/orbit/releases">GitHub</a>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <a href="/guide">User guide</a>
+  <a href="/lua">Lua API</a>
+  <a href="/examples">Examples</a>
+  <a href="https://github.com/lubabs770/orbit">Source</a>
+  <span>MIT or Apache-2.0</span>
+</footer>
+</div>
+
+<script>
+for (const b of document.querySelectorAll(".cmd button")) {
+  b.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(b.previousElementSibling.textContent);
+      b.textContent = "Copied";
+    } catch {
+      b.textContent = "Select it";
+    }
+    setTimeout(() => (b.textContent = "Copy"), 2000);
+  });
+}
+</script>
+</body>
+</html>

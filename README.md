@@ -7,7 +7,12 @@ agent-native state over a local socket.
 
 
 ### installation
-```
+```sh
+# macOS (Apple Silicon) and Linux (x86_64)
+curl -fsSL https://orbit-editor.pages.dev/install.sh | sh
+
+# Windows (PowerShell)
+irm https://orbit-editor.pages.dev/install.ps1 | iex
 ```
 
  
@@ -54,7 +59,7 @@ end, { desc = "say hello" })
 orbit.on("buffer.saved", function(ev) orbit.message("saved " .. ev.buffer:name()) end)
 ```
 
-Start with the [user guide](docs/user-guide.md); example plugins are in [examples/](examples). The full API: [docs/lua-api.md](docs/lua-api.md). Themes use Helix's format; the
+Start with the [user guide](https://orbit-editor.pages.dev/guide); example plugins are in [examples](https://orbit-editor.pages.dev/examples). The full API: [docs/lua-api.md](docs/lua-api.md). Themes use Helix's format; the
 built-in `terminal` theme follows your terminal's own colours.
 
 <br>
