@@ -446,11 +446,13 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
     let lnr_sel = base.patch(style(th.get("ui.linenr.selected")));
 
     // highlights for the visible lines
-    let first_line = v.scroll.0.min(total_lines.saturating_sub(1));
+    let folds = b.closed_spans();
+    // never start inside a closed fold
+    let first_line = orbit_core::fold::shown(&folds, v.scroll.0.min(total_lines.saturating_sub(1)));
     // past closed folds, the screen holds more lines than rows
     let mut last_line = first_line;
     for _ in 0..r.height {
-        last_line = b.next_visible(last_line);
+        last_line = orbit_core::fold::next_shown(&folds, last_line);
     }
     let last_line = last_line.min(t.len_lines());
     let byte_range = t.line_to_byte(first_line)..t.line_to_byte(last_line);
@@ -655,7 +657,7 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             1
         };
         // a closed fold: its first line, a count, then the line after it
-        if let Some(last) = b.closed_fold_at(line) {
+        if let Some(last) = orbit_core::fold::span_from(&folds, line) {
             let note = format!("  ⋯ {} lines", last - line);
             let col = if opts.soft_wrap {
                 Some(x % tw as usize)

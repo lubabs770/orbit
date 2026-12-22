@@ -518,10 +518,10 @@ fn step_over_folds(e: &mut Editor, down: bool) -> R {
     }
     let extend = e.mode == Mode::Select;
     let t = e.text().clone();
-    let buf = e.buffer().clone();
+    let spans = e.buffer().closed_spans();
     let s = e.selection().transform(|mut r| {
         let line = |r: Range| t.char_to_line(r.cursor(t.slice(..)));
-        while buf.hidden(line(r)) {
+        while crate::fold::shown(&spans, line(r)) != line(r) {
             let next = movement::move_vertical(t.slice(..), r, down, 1, extend);
             if line(next) == line(r) {
                 break;

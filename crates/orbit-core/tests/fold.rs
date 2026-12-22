@@ -57,5 +57,34 @@ fn folds_follow_edits_and_zr_zm() {
     assert!(!ed.buffer().fold_lines()[0].2);
     feed(&mut ed, "zM");
     assert!(ed.buffer().fold_lines()[0].2);
-    assert_eq!(ed.buffer().visible_rows(0, 7), 5);
+    let spans = ed.buffer().closed_spans();
+    assert_eq!(orbit_core::fold::next_shown(&spans, 2), 5);
+}
+
+#[test]
+fn scrolling_past_a_fold_is_fast_and_never_starts_inside_it() {
+    let text: String = (0..20000).map(|i| format!("l{i}\n")).collect();
+    let mut ed = editor(&format!("#[l|]#{}", &text[1..]));
+    ed.buffer_mut().add_fold(10, 50, true);
+    let area = orbit_core::layout::Rect {
+        x: 0,
+        y: 0,
+        w: 80,
+        h: 20,
+    };
+    let view = ed.focus;
+    let t = std::time::Instant::now();
+    feed(&mut ed, "ge");
+    ed.ensure_cursor_visible(view, area);
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(200),
+        "{:?}",
+        t.elapsed()
+    );
+    // walk up to just under the fold: the top line must not be hidden
+    let target = ed.text().line_to_char(51);
+    ed.set_selection(orbit_core::Selection::point(target));
+    ed.ensure_cursor_visible(view, area);
+    let top = ed.views[&view].scroll.0;
+    assert!(!ed.buffer().hidden(top), "top {top} is inside the fold");
 }

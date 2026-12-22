@@ -33,6 +33,9 @@ local function chars(s)
 end
 
 local seq = 0
+-- seeded per Lua state, so two Orbits (or tests) starting in the same
+-- second don't pick the same names
+math.randomseed(os.time() + math.floor(os.clock() * 1e6) + (tonumber(tostring({}):match("(%x+)$"), 16) or 0) % 1e6)
 -- A temp file beside the source (so relative imports work), unique per
 -- run; in the system temp folder when that folder isn't writable.
 local function temp_file(path, ext)
@@ -77,6 +80,9 @@ local function run_lua(code)
     orbit.message(tostring(res), "error")
   end
 end
+
+-- for runbook.lua
+orbit._runner = { quote = quote, temp_file = temp_file }
 
 orbit.command.define("run", function()
   local buf, view = orbit.buffer.current(), orbit.view.current()

@@ -20,6 +20,9 @@ impl Buffer {
         let start = self.text.line_to_char(first);
         let end = crate::movement::line_end(self.text.slice(..), last);
         let mark = self.marks.add(start, end);
+        // folds whose text was deleted are gone for good: drop them
+        let (marks, folds) = (&self.marks, &mut self.folds);
+        folds.retain(|f| marks.get(f.mark).is_some_and(|(s, e)| s < e));
         self.folds.push(Fold { mark, closed });
         Some(mark)
     }
@@ -41,37 +44,36 @@ impl Buffer {
         v
     }
 
-    /// Whether `line` is inside a closed fold (not its first line).
-    pub fn hidden(&self, line: usize) -> bool {
-        self.fold_lines()
-            .iter()
-            .any(|(a, b, c)| *c && *a < line && line <= *b)
+    /// Closed folds merged into sorted, disjoint `(first, last)` spans:
+    /// lines `first+1..=last` are hidden. Take it once, then ask
+    /// [`shown`], [`next_shown`], [`prev_shown`].
+    pub fn closed_spans(&self) -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for (a, b, closed) in self.fold_lines() {
+            if !closed {
+                continue;
+            }
+            match out.last_mut() {
+                Some(l) if a <= l.1 => l.1 = l.1.max(b),
+                _ => out.push((a, b)),
+            }
+        }
+        out
     }
 
-    /// The last line of the outermost closed fold that starts at `line`
-    /// and isn't itself hidden.
+    /// Whether `line` is inside a closed fold (not its first line).
+    pub fn hidden(&self, line: usize) -> bool {
+        shown(&self.closed_spans(), line) != line
+    }
+
+    /// The last line of the closed fold that starts at `line`.
     pub fn closed_fold_at(&self, line: usize) -> Option<usize> {
-        self.fold_lines()
-            .into_iter()
-            .filter(|(a, _, c)| *c && *a == line)
-            .map(|(_, b, _)| b)
-            .max()
+        span_from(&self.closed_spans(), line)
     }
 
     /// The next line shown after `line`.
     pub fn next_visible(&self, line: usize) -> usize {
-        self.closed_fold_at(line).unwrap_or(line) + 1
-    }
-
-    /// Lines shown in `from..to`.
-    pub fn visible_rows(&self, from: usize, to: usize) -> usize {
-        let mut n = 0;
-        let mut l = from;
-        while l < to {
-            n += 1;
-            l = self.next_visible(l);
-        }
-        n
+        next_shown(&self.closed_spans(), line)
     }
 
     /// The innermost fold containing `line`, as an index into `folds`.
@@ -118,10 +120,47 @@ impl Buffer {
         }
     }
 
+    /// Folds output that went in at chars `start..end`, closed and with
+    /// the line above it, when it spans more than `over` lines.
+    pub fn fold_if_long(&mut self, start: usize, end: usize, over: usize) {
+        let (first, last) = (self.text.char_to_line(start), self.text.char_to_line(end));
+        if last - first > over && first > 0 {
+            self.add_fold(first - 1, last, true);
+        }
+    }
+
     /// Opens or closes every fold.
     pub fn set_all_folds(&mut self, closed: bool) {
         for f in &mut self.folds {
             f.closed = closed;
         }
     }
+}
+
+/// The line drawn for `line`: the first line of a closed fold hiding it,
+/// or itself.
+pub fn shown(spans: &[(usize, usize)], line: usize) -> usize {
+    let i = spans.partition_point(|(a, _)| *a < line);
+    match i.checked_sub(1).map(|i| spans[i]) {
+        Some((a, b)) if line <= b => a,
+        _ => line,
+    }
+}
+
+/// The last line of the closed span starting at `line`.
+pub fn span_from(spans: &[(usize, usize)], line: usize) -> Option<usize> {
+    spans
+        .binary_search_by_key(&line, |(a, _)| *a)
+        .ok()
+        .map(|i| spans[i].1)
+}
+
+/// The line shown after the shown line `line`.
+pub fn next_shown(spans: &[(usize, usize)], line: usize) -> usize {
+    span_from(spans, line).unwrap_or(line) + 1
+}
+
+/// The line shown before `line` (`0` stays `0`).
+pub fn prev_shown(spans: &[(usize, usize)], line: usize) -> usize {
+    shown(spans, line.saturating_sub(1))
 }

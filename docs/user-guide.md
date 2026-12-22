@@ -357,15 +357,16 @@ adapter is a `list` function and an `apply` function; see the Lua API.
 A markdown file is a runbook. Put the cursor in a fenced code block and
 press `<space>r`. The block runs by its fence language, using the same
 table as the runner (`orbit.runner`; `lua` runs inside Orbit). Its output
-goes in a block tagged `output` right under it:
+goes in a `~~~output` block right under it (tildes, so output that holds
+```` ``` ```` lines can't end it early):
 
 ````markdown
 ```sh
 ls ~/notes | wc -l
 ```
-```output
+~~~output
 42
-```
+~~~
 ````
 
 - Running again replaces the output block. `<space>r` in an output block
@@ -373,13 +374,18 @@ ls ~/notes | wc -l
 - Output longer than 10 lines (`orbit.runbook.fold_over`) is folded under
   the block, shown as one line and a count. `zo` opens it, `zc` closes it.
 - The file stays plain markdown. Save it and the output is saved too.
-- `:runbook-all` runs every block from the top.
+- `:runbook-all` runs every block from the top, each once the one before
+  has finished. Blocks with no language or no runner are skipped.
+- A block indented inside a list runs without the indent, and its output
+  block keeps it.
 - Each block runs on its own, in a fresh process. Put `session` on the
   fence (```` ```sh session ````) and blocks share one shell, so `cd`,
   variables and imports carry over. Use `session=name` for more than one.
   Sessions exist for `sh`, `bash`, `zsh` and `py`; add your own in
   `orbit.runbook.sessions`. A session is a process buffer, so `:b` shows
-  it.
+  it. An error in a block doesn't end the session. Output that arrives
+  while you're typing waits until you leave insert mode. Sessions need a
+  Unix terminal.
 - Nothing runs unless you press the key. There is no trust prompt.
 
 ### Folding

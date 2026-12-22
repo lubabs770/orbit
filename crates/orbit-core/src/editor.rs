@@ -791,10 +791,11 @@ impl Editor {
     /// A cursor that ended up inside a closed fold opens it.
     pub fn finish_command(&mut self) {
         let insert = self.mode == Mode::Insert;
-        for v in self.views.values_mut() {
+        let focus = self.focus;
+        for (id, v) in self.views.iter_mut() {
             if let Some(b) = self.buffers.get_mut(&v.buffer) {
                 v.selection = v.selection.ensure_invariants(b.text.slice(..), insert);
-                if !b.folds.is_empty() {
+                if *id == focus && !b.folds.is_empty() {
                     let t = b.text.slice(..);
                     let line = t.char_to_line(v.selection.primary().cursor(t));
                     b.reveal(line);
@@ -1122,19 +1123,19 @@ impl Editor {
         let off = (self.options.scrolloff as usize).min(h.saturating_sub(1) / 2);
         let buf = &self.buffers[&v.buffer];
         let v = self.views.get_mut(&view).unwrap();
-        if buf.folds.is_empty() {
-            if line < v.scroll.0 + off {
-                v.scroll.0 = line.saturating_sub(off);
-            } else if h > 0 && line + off >= v.scroll.0 + h {
-                v.scroll.0 = line + off + 1 - h;
-            }
-        } else if line < v.scroll.0 + off {
-            v.scroll.0 = line.saturating_sub(off);
-        } else {
-            // count shown rows, not lines, past closed folds
-            while h > 0 && buf.visible_rows(v.scroll.0, line + 1) + off > h && v.scroll.0 < line {
-                v.scroll.0 = buf.next_visible(v.scroll.0);
-            }
+        if h > 0 {
+            // count shown rows, not lines: closed folds take one row
+            let spans = buf.closed_spans();
+            let back = |rows: usize| {
+                let mut l = crate::fold::shown(&spans, line);
+                for _ in 0..rows {
+                    l = crate::fold::prev_shown(&spans, l);
+                }
+                l
+            };
+            let top = crate::fold::shown(&spans, v.scroll.0);
+            let (highest, lowest) = (back(off), back(h - 1 - off));
+            v.scroll.0 = top.clamp(lowest, highest);
         }
         let w = area.w as usize;
         if !self.options.soft_wrap && w > 8 {
