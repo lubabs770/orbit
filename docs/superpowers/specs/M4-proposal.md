@@ -1,12 +1,31 @@
-# M4 proposal: everything is a buffer
+# M4 spec: everything is a buffer
 
-Status: **proposal, waiting for Sam.** Nothing is built. When Sam answers,
-a decision log goes at the top (as in M2 and M3) and this becomes the M4
-spec.
+Status: **decided** (see the decision log). The sections below are the
+original proposal, kept for the reasoning; where the log differs, the log
+wins.
 
-## SMS version
+## Decision log
 
-Plain text, ready to send as is, one part per message.
+Sam answered by SMS on **2026-12-22**: go, **all fourteen as recommended**.
+
+| # | Decision | Final |
+| --- | --- | --- |
+| 0 | Shape | Three PRs in order: **M4a** process buffers, **M4b** editable output + file manager, **M4c** runbooks. |
+| 1 | Process buffers | A PTY (`portable-pty`); the buffer is plain editable text, colour and cursor codes stripped. |
+| 2 | Input | Comint style: text after the last output is the input; `Enter` sends, `Alt-p`/`Alt-n` history, `Ctrl-c`/`Ctrl-d` go to the program. |
+| 3 | Send to REPL | `orbit.repl` table per language; `<space>e` sends selections, starting the REPL if needed. |
+| 4 | Closing | Closing kills the process; quitting with live ones asks once. |
+| 5 | Editable output | Edit as text, `:w` applies through a Lua adapter (`list`/`apply`). |
+| 6 | Line identity | Invisible tracked marks. |
+| 7 | Confirm | Only when something is deleted. |
+| 8 | File manager | Editable, on the adapter API. |
+| 9 | Delete | System trash (`trash` crate), fall back to delete with a message. |
+| 10 | Built-in adapters | Folders and git branches. |
+| 11 | Runbooks | Output in an `output` block under the code block; folding as a general feature. |
+| 12 | Trust | No prompt; nothing runs unless you press the key. |
+| 13 | Sessions | Blocks run alone; `session` on the fence shares one process. |
+
+## SMS version (as sent)
 
 ```text
 M4 (1/5): Everything is a buffer. 13 choices, my pick first, reply go or change any number.
