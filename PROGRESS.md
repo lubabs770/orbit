@@ -47,9 +47,13 @@ Guide: docs/user-guide.md. Example plugins: examples/.
    - **M3c: PR #4** (`orbit mcp`, everything allowed by default,
      `--no-shell` optional and documented as not a sandbox), stacked on
      #3. Opus review applied.
-   - Merge order: #1 → #2 → #3 → #4, retargeting each to main after the
-     one before it is merged. Nothing merged by me; no tag.
-4. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
+   - All four PRs were merged into main by the orchestrator, on Sam's
+     word (CI was down; I verified main locally: 204 tests pass, clippy
+     clean, macOS only).
+4. **M4 decisions (open):** docs/superpowers/specs/M4-proposal.md,
+   14 decisions (0 to 13) with recommendations; an SMS version in 5 parts
+   at the top. Not built.
+5. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
    release with Linux, macOS and Windows archives. Packaging steps
    (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
    repo needs creating on your personal account.
