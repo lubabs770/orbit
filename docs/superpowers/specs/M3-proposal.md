@@ -1,8 +1,25 @@
-# M3 proposal: smart editing (decisions for Sam)
+# M3 spec: smart editing
 
-Status: **proposal, nothing built.** Each section names the decision, the
-options, and a recommendation. Sam decides; then this becomes the M3 spec
-(with a dated decision log at the top, like M2).
+Status: **decided** (see the decision log). Sections 0 to 10 are the original
+proposal, kept for the reasoning; where the log differs, the log wins.
+
+## Decision log
+
+Sam decided all eleven in person on **2026-12-21**.
+
+| # | Decision | Final |
+| --- | --- | --- |
+| 0 | Shape | Three PRs in order: **M3a** LSP, diagnostics, completion, formatting, `--health`; **M3b** auto-pairs, surround, git; **M3c** MCP. |
+| 1 | LSP client | Rust client, configured from Lua. |
+| 2 | Features | The day-one tier: diagnostics, hover, goto definition/type/implementation, references, completion, signature help, rename, code actions, format, document symbols. |
+| 3 | Servers | Built-in table in `runtime/lua/lsp.lua`, overridable; found on `PATH`, never installed; `--health` lists install commands. |
+| 4 | Linters, formatters | LSP plus external formatters and linters from Lua tables. **Format on save is on** when a formatter is found. |
+| 5 | Completion | Pops up as you type. |
+| 6 | Diagnostics | Default: sign + underline + message at line end for errors. **All modes configurable**: `sign` (sign only), `default`, `inline` (every message inline). |
+| 7 | Auto-pairs | On, simple rules. |
+| 8 | Surround | Built in, Helix keys on `m`. |
+| 9 | Git | Through the `git` command. |
+| 10 | MCP | **Changed from the recommendation: everything allowed by default, shell included.** No `--allow-shell` flag; an optional flag may restrict it instead. |
 
 M3 scope (from the roadmap): LSP and linters (auto-configured, `--health`),
 auto-pairs, surround, git gutter markers and blame, and the **MCP server**.

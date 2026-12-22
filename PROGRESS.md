@@ -34,13 +34,11 @@ Guide: docs/user-guide.md. Example plugins: examples/.
    placement (`shell_output`) and live streaming (`shell_stream`) are
    options; the rest as recommended. **M2 is built and waiting for you to
    merge** the pull request from `m2-prototype` into main (I won't merge it).
-3. **M3, smart editing (new, nothing built).** 11 decisions in
-   docs/superpowers/specs/M3-proposal.md, each with a recommendation, and a
-   two-text summary at the top. The big ones: a Rust LSP client configured
-   from Lua (servers found on PATH, never installed); completion pops up as
-   you type; format on save when a formatter is found; git through the
-   `git` command; `orbit mcp` lets agents read and edit, with shell only when
-   you allow it; built in three PRs (LSP, then editing + git, then MCP).
+3. ~~M3 decisions~~ **resolved 2026-12-21** (in person): decision log at
+   the top of docs/superpowers/specs/M3-proposal.md. All as recommended,
+   except: diagnostics display modes are all configurable, and MCP allows
+   everything (shell included) by default. Building now: M3a (LSP) on
+   branch `m3a`, then M3b, then M3c, one PR each, none merged by me.
 4. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
    release with Linux, macOS and Windows archives. Packaging steps
    (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
