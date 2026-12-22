@@ -39,7 +39,7 @@ Guide: docs/user-guide.md. Example plugins: examples/.
    (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
    repo needs creating on your personal account.
 
-**M2: the shell merge (PR open).** Type `ls -la` on a line, press
+**M2: the shell merge (PR #1: https://github.com/lubabs770/orbit/pull/1).** Type `ls -la` on a line, press
 `<A-!>`: the output streams in below, `<A-!>` again replaces it, one `u`
 undoes it. `!` inserts a command's output, `|` pipes selections, `<space>r`
 runs the file or selection (Lua runs inside Orbit), `<C-c>` stops jobs.
