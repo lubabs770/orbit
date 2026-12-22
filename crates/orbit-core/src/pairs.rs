@@ -94,11 +94,13 @@ pub fn type_char(ed: &mut Editor, c: char) {
     let cs = ChangeSet::from_changes(doc.len_chars(), changes);
     let new_sel = sel.transform(|r| {
         let m = map_insert_range(&cs, r, t);
+        // a wide selection keeps its far end, as map_insert_range does
+        let both = r.anchor == r.cursor(t) || r.anchor == r.head;
         match act(r.cursor(t)) {
             Act::Plain => m,
             // the cursor goes between the pair, or past the closer
-            Act::Pair(_) => shift(m, -1),
-            Act::Skip => shift(m, 1),
+            Act::Pair(_) => shift(m, -1, both),
+            Act::Skip => shift(m, 1, both),
         }
     });
     if !cs.is_empty() {
@@ -111,9 +113,9 @@ pub fn type_char(ed: &mut Editor, c: char) {
     ed.finish_command();
 }
 
-fn shift(r: Range, by: isize) -> Range {
+fn shift(r: Range, by: isize, both: bool) -> Range {
     let s = |x: usize| (x as isize + by).max(0) as usize;
-    Range::new(s(r.anchor), s(r.head))
+    Range::new(if both { s(r.anchor) } else { r.anchor }, s(r.head))
 }
 
 /// For backspace at `p`: the span to delete when `p` sits inside an empty
@@ -149,6 +151,13 @@ mod tests {
         // every cursor
         assert_eq!(run("#[a|]#\nb", "Ci[<esc>"), "[a\n[b");
         assert_eq!(run("#[ |]#\n ", "Ci[<esc>"), "[] \n[] ");
+        // a wide selection keeps its start
+        let mut ed = editor("x#[ foo|]#");
+        feed(&mut ed, "i(");
+        let r = ed.selection().primary();
+        // "x() foo": the cursor between the pair, the far end still after "foo"
+        assert_eq!(ed.text().to_string(), "x() foo");
+        assert_eq!((r.head, r.anchor), (2, 7), "{r:?}");
     }
 
     #[test]

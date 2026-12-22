@@ -262,7 +262,7 @@ fn main_loop(app: &App) -> Result<(), String> {
                 AppEvent::Input(Event::Paste(s)) => app.paste(&s),
                 AppEvent::Input(Event::FocusGained) => {
                     // files may have changed in git meanwhile
-                    app.git.borrow_mut().refresh_all();
+                    app.git.borrow_mut().refresh_all(&app.rt);
                     app.poll();
                 }
                 AppEvent::Input(_) => {} // resize, focus lost: just redraw

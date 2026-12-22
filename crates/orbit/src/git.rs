@@ -94,11 +94,11 @@ impl Git {
         self.seen.retain(|id, _| ed.buffers.contains_key(id));
         let mut todo = Vec::new();
         for b in ed.buffers.values() {
-            let Some(path) = b.path.as_ref().filter(|p| p.is_file()) else {
+            let Some(path) = b.path.as_ref() else {
                 continue;
             };
             let was = self.seen.insert(b.id, b.modified);
-            if was.is_none() || (was == Some(true) && !b.modified) {
+            if (was.is_none() || (was == Some(true) && !b.modified)) && path.is_file() {
                 todo.push((b.id, path.clone(), b.version, b.text.clone()));
             }
         }
@@ -109,9 +109,12 @@ impl Git {
         }
     }
 
-    /// Re-reads every file buffer (on focus, or `git.refresh`).
-    pub fn refresh_all(&mut self) {
-        self.seen.clear();
+    /// Re-reads the buffers on screen (on focus, or `git.refresh`).
+    pub fn refresh_all(&mut self, rt: &Runtime) {
+        let ed = rt.editor.borrow();
+        let shown: std::collections::HashSet<BufferId> =
+            ed.views.values().map(|v| v.buffer).collect();
+        self.seen.retain(|id, _| !shown.contains(id));
     }
 
     fn refresh(&self, id: BufferId, path: PathBuf, version: u64, text: Rope, blame: bool) {
@@ -119,7 +122,14 @@ impl Git {
         self.spawn(move || {
             let out = run_git(
                 &p,
-                &["diff", "--no-color", "--no-ext-diff", "-U0", "--"],
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "-U0",
+                    "--",
+                ],
                 None,
             )
             .ok()?;
@@ -158,6 +168,7 @@ impl Git {
                 Reply::Blame(id, version, lines) => {
                     if let Some(b) = ed.buffers.get_mut(&id).filter(|b| b.version == version) {
                         b.blame = lines;
+                        b.blame_version = version;
                     }
                 }
                 Reply::Popup(lines) => {
@@ -216,7 +227,9 @@ fn run_git(file: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, St
 /// `git diff -U0` output → (first line 0-based, count, kind, old text).
 fn parse_diff(out: &str) -> Hunks {
     let mut hunks: Hunks = Vec::new();
-    for line in out.lines() {
+    let mut last_was_old = false;
+    for raw in out.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\n', '\r']);
         if let Some(h) = line.strip_prefix("@@ -") {
             let mut parts = h.split(' ');
             let range = |s: Option<&str>| -> (usize, usize) {
@@ -235,11 +248,19 @@ fn parse_diff(out: &str) -> Hunks {
                 _ => (new_a.saturating_sub(1), HunkKind::Changed),
             };
             hunks.push((first, new_n, kind, String::new()));
-        } else if let (Some(old), Some(h)) = (line.strip_prefix('-'), hunks.last_mut()) {
-            // (the "--- a/file" header comes before the first hunk)
+        } else if let (Some(old), Some(h)) = (raw.strip_prefix('-'), hunks.last_mut()) {
+            // (the "--- a/file" header comes before the first hunk); each
+            // line keeps its own ending, \r\n included
             h.3.push_str(old);
-            h.3.push('\n');
+        } else if line.starts_with('\\') && last_was_old {
+            // "\ No newline at end of file", about the removed line above
+            if let Some(h) = hunks.last_mut() {
+                if h.3.ends_with('\n') {
+                    h.3.pop();
+                }
+            }
         }
+        last_was_old = raw.starts_with('-') && !hunks.is_empty();
     }
     hunks
 }
@@ -314,7 +335,7 @@ pub fn run(rt: &Runtime, git: &RefCell<Git>, name: &str) -> Option<Result<(), St
         "git.prev_hunk" => jump(rt, false),
         "git.reset_hunk" => reset(rt),
         "git.refresh" => {
-            git.borrow_mut().refresh_all();
+            git.borrow_mut().refresh_all(rt);
             Ok(())
         }
         "git.blame_line" => {
@@ -486,6 +507,12 @@ mod tests {
         assert_eq!(h[0], (1, 1, HunkKind::Changed, "old\n".into()));
         assert_eq!(h[1], (5, 2, HunkKind::Added, String::new()));
         assert_eq!(h[2], (10, 0, HunkKind::Removed, "x\ny\n".into()));
+        // line endings survive: CRLF, and no newline at the end
+        let h = parse_diff(
+            "@@ -1 +1 @@\n-a\r\n+b\r\n@@ -3 +3 @@\n-c\n\\ No newline at end of file\n+d\n",
+        );
+        assert_eq!(h[0].3, "a\r\n");
+        assert_eq!(h[1].3, "c");
     }
 
     #[test]

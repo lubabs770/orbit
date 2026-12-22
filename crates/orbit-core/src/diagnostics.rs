@@ -238,6 +238,8 @@ impl Buffer {
 
     /// (first line, last line, hunk) for each hunk, in order.
     pub fn hunk_lines(&self) -> Vec<(usize, usize, &Hunk)> {
+        // a deletion at the very end shows on the last line
+        let max = crate::movement::line_count(self.text.slice(..)).saturating_sub(1);
         let mut v: Vec<_> = self
             .git_hunks
             .iter()
@@ -249,7 +251,7 @@ impl Buffer {
                 } else {
                     first
                 };
-                Some((first, last, h))
+                Some((first.min(max), last.min(max), h))
             })
             .collect();
         v.sort_by_key(|(f, _, _)| *f);

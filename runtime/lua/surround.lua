@@ -26,11 +26,27 @@ function surround.find(text, from, to, o, c)
   local function ch(i) return text:sub(i + 1, i + 1) end
   local last = math.max(to - 1, from)
   if o == c then
-    local a, b
-    for i = from, 0, -1 do if ch(i) == o then a = i break end end
-    if not a then return nil end
-    for i = math.max(a + 1, last), n - 1 do if ch(i) == c then b = i break end end
-    if b then return a, b end
+    -- quotes don't nest: count them on the line to tell openers from
+    -- closers (an odd count before `from` means we're inside a string)
+    local line_start = 0
+    for i = from - 1, 0, -1 do if ch(i) == "\n" then line_start = i + 1 break end end
+    local count = 0
+    for i = line_start, from - 1 do if ch(i) == o then count = count + 1 end end
+    local a
+    if count % 2 == 1 then
+      for i = from - 1, line_start, -1 do if ch(i) == o then a = i break end end
+      -- a cursor on the closing quote: that's the pair
+      if ch(from) == o then return a, from end
+    elseif ch(from) == o then
+      a = from
+    else
+      return nil
+    end
+    for i = math.max(a + 1, last), n - 1 do
+      local x = ch(i)
+      if x == "\n" then return nil end
+      if x == c then return a, i end
+    end
     return nil
   end
   -- a cursor on the closer belongs to that pair
@@ -154,15 +170,22 @@ orbit.command.define("surround.match", function()
   local text = view:buffer():text()
   local sels = {}
   for _, r in ipairs(view:selections()) do
-    local c = r.head > r.anchor and r.head - 1 or r.head
-    local x = text:sub(c + 1, c + 1)
-    local target = c
-    local p = pairs_[x]
-    if p and p[1] ~= p[2] then
-      local a, b = surround.find(text, c, c + 1, p[1], p[2])
-      if a then target = (c == a) and b or a end
+    -- the cursor's character starts at the last char boundary before head
+    local c = r.head
+    if r.head > r.anchor then
+      c = r.head - 1
+      -- step back over UTF-8 continuation bytes (LuaJIT has no utf8 lib)
+      while c > 0 and text:byte(c + 1) >= 0x80 and text:byte(c + 1) < 0xC0 do c = c - 1 end
     end
-    table.insert(sels, { anchor = target, head = target + 1 })
+    local p = pairs_[text:sub(c + 1, c + 1)]
+    local a, b
+    if p and p[1] ~= p[2] then a, b = surround.find(text, c, c + 1, p[1], p[2]) end
+    if a then
+      local target = (c == a) and b or a
+      table.insert(sels, { anchor = target, head = target + 1 })
+    else
+      table.insert(sels, r) -- not on a bracket: stay
+    end
   end
   view:set_selections(sels, view:primary())
 end, { desc = "jump to the matching bracket" })
