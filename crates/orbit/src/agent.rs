@@ -56,6 +56,8 @@ struct Agent {
     plan: Option<u64>,
     /// Hand the agent Orbit's own MCP server (`orbit.agents.mcp`).
     mcp: bool,
+    /// How to sign in, from `initialize`, shown when a session is refused.
+    auth: Vec<String>,
 }
 
 /// A question for you: a permission request, or a write over unsaved edits.
@@ -66,6 +68,8 @@ struct Ask {
     /// (optionId, kind) as the agent offered them.
     options: Vec<(String, String)>,
     write: Option<(PathBuf, String)>,
+    seq: u64,
+    shown: bool,
 }
 
 pub struct Agents {
@@ -73,6 +77,11 @@ pub struct Agents {
     /// A connection's number -> its buffer.
     index: Vec<BufferId>,
     asks: VecDeque<Ask>,
+    next_seq: u64,
+    /// The question the prompt line is showing, if it is.
+    showing: Option<u64>,
+    /// The question already reminded about after you left its prompt.
+    reminded: Option<u64>,
     tx: Sender<Incoming>,
     rx: Receiver<Incoming>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -86,6 +95,9 @@ impl Default for Agents {
             list: HashMap::new(),
             index: Vec::new(),
             asks: VecDeque::new(),
+            next_seq: 0,
+            showing: None,
+            reminded: None,
             tx,
             rx,
             wake: Arc::new(|| {}),
@@ -150,6 +162,11 @@ impl Agents {
         let mut ed = rt.editor.borrow_mut();
         let cwd = crate::shell::buffer_cwd(&ed, ed.buffer().id);
         let n = self.index.len();
+        // the full path, so Windows runs npm's .cmd shims too
+        let mut cmd = cmd;
+        if let Some(p) = crate::lsp::which(&cmd[0]) {
+            cmd[0] = p.to_string_lossy().into_owned();
+        }
         let conn = Conn::spawn_framed(n, &cmd, &cwd, self.tx.clone(), self.wake.clone(), true)
             .map_err(|e| match install.is_empty() {
                 true => format!("agent: can't start `{}`: {e}", cmd[0]),
@@ -181,6 +198,7 @@ impl Agents {
             tools: HashMap::new(),
             plan: None,
             mcp,
+            auth: Vec::new(),
         };
         let caps = json!({"fs": {"readTextFile": true, "writeTextFile": true}, "terminal": false});
         request(
@@ -198,7 +216,7 @@ impl Agents {
     /// Sends the text typed after `## you` as the next prompt.
     fn send(&mut self, ed: &mut Editor, buf: BufferId) -> Result<(), String> {
         let a = self.list.get_mut(&buf).ok_or("not an agent buffer")?;
-        let b = &ed.buffers[&buf];
+        let b = ed.buffers.get(&buf).ok_or("agent buffer closed")?;
         let (start, _) = b.marks.get(a.input).ok_or("agent buffer lost its input")?;
         let (out, _) = b.marks.get(a.out).ok_or("agent buffer lost its place")?;
         let len = b.text.len_chars();
@@ -220,24 +238,32 @@ impl Agents {
         b.marks.set(a.input, end, end);
         saved(ed, buf);
         put_cursor(ed, buf, end);
+        let turn_running = a.pending.values().any(|p| matches!(p, Pend::Prompt));
+        let starting = a
+            .pending
+            .values()
+            .any(|p| matches!(p, Pend::Init | Pend::Session));
         match a.session.clone() {
-            Some(s) => prompt(a, &s, &text),
-            None => a.queued.push(text),
+            Some(s) if !turn_running => prompt(a, &s, &text),
+            _ => a.queued.push(text),
+        }
+        // a session refused earlier (not signed in): ask again
+        if a.session.is_none() && !starting {
+            new_session(a);
         }
         Ok(())
     }
 
     /// Stops the current turn; questions it asked are answered "cancelled".
-    fn cancel(&mut self, buf: BufferId) -> Result<(), String> {
+    fn cancel(&mut self, ed: &mut Editor, buf: BufferId) -> Result<(), String> {
         let a = self.list.get_mut(&buf).ok_or("not an agent buffer")?;
         if let Some(s) = &a.session {
             a.conn
                 .send(json!({"jsonrpc": "2.0", "method": "session/cancel",
                                "params": {"sessionId": s}}));
         }
-        let (mine, rest): (VecDeque<Ask>, VecDeque<Ask>) =
-            self.asks.drain(..).partition(|q| q.buf == buf);
-        self.asks = rest;
+        let mine = self.drop_asks(ed, |q| q.buf == buf);
+        let a = self.list.get_mut(&buf).expect("checked");
         for q in mine {
             let reply = match q.write {
                 Some(_) => json!({"jsonrpc": "2.0", "id": q.id,
@@ -250,12 +276,40 @@ impl Agents {
         Ok(())
     }
 
+    fn push_ask(&mut self, mut q: Ask) {
+        self.next_seq += 1;
+        q.seq = self.next_seq;
+        self.asks.push_back(q);
+    }
+
+    /// Takes questions out of the queue; the prompt showing one of them
+    /// closes (an answer typed there must not go to the next one).
+    fn drop_asks(&mut self, ed: &mut Editor, f: impl Fn(&Ask) -> bool) -> Vec<Ask> {
+        let (gone, rest): (VecDeque<Ask>, VecDeque<Ask>) = self.asks.drain(..).partition(|q| f(q));
+        self.asks = rest;
+        if gone.iter().any(|q| Some(q.seq) == self.showing) {
+            self.showing = None;
+            let ours = matches!(&ed.prompt, Some(p)
+                if matches!(&p.kind, PromptKind::Input { command } if command == "agent.answer"));
+            if ours {
+                ed.prompt = None;
+            }
+        }
+        self.ask_next(ed);
+        gone.into()
+    }
+
     /// Opens the prompt for the oldest question, if none is open.
-    fn ask_next(&self, ed: &mut Editor) {
-        let Some(q) = self.asks.front() else { return };
+    fn ask_next(&mut self, ed: &mut Editor) {
         if ed.prompt.is_some() {
             return;
         }
+        let Some(q) = self.asks.front_mut() else {
+            return;
+        };
+        q.shown = true;
+        self.showing = Some(q.seq);
+        let q = self.asks.front().expect("just seen");
         let name = self.list.get(&q.buf).map_or("agent", |a| a.name.as_str());
         let mut keys = Vec::new();
         for (k, label) in [
@@ -282,6 +336,11 @@ impl Agents {
         let Some(q) = self.asks.front() else {
             return Err("agent: nothing to answer".into());
         };
+        if self.showing.is_some_and(|s| s != q.seq) {
+            self.showing = None;
+            self.ask_next(ed);
+            return Err("agent: that question was withdrawn".into());
+        }
         let kind = match choice.trim() {
             "a" | "y" => "allow_once",
             "A" => "allow_always",
@@ -291,20 +350,25 @@ impl Agents {
                 self.ask_next(ed);
                 return Ok(());
             }
-            other => return Err(format!("agent: answer a, A, r or R (not {other:?})")),
+            other => {
+                self.ask_next(ed);
+                return Err(format!("agent: answer a, A, r or R (not {other:?})"));
+            }
         };
         let Some((option, _)) = q.options.iter().find(|(_, k)| k == kind).cloned() else {
             self.ask_next(ed);
             return Err(format!("agent: `{kind}` isn't one of the choices"));
         };
         let q = self.asks.pop_front().expect("checked");
+        self.showing = None;
         let Some(a) = self.list.get_mut(&q.buf) else {
+            self.ask_next(ed);
             return Ok(());
         };
         let allowed = kind.starts_with("allow");
         let reply = match (&q.write, allowed) {
             (Some((path, content)), true) => match write_file(ed, path, content) {
-                Ok(()) => json!({"jsonrpc": "2.0", "id": q.id, "result": null}),
+                Ok(()) => json!({"jsonrpc": "2.0", "id": q.id, "result": {}}),
                 Err(e) => json!({"jsonrpc": "2.0", "id": q.id,
                                  "error": {"code": -32000, "message": e}}),
             },
@@ -321,9 +385,25 @@ impl Agents {
     /// Handles what the agents sent; `true` if anything happened.
     pub fn poll(&mut self, ed: &mut Editor) -> bool {
         self.woken.store(false, Ordering::Release);
+        // an agent whose buffer was closed stops (dropping it kills it)
+        let closed: Vec<BufferId> = self
+            .list
+            .keys()
+            .filter(|b| !ed.buffers.contains_key(b))
+            .copied()
+            .collect();
+        for b in &closed {
+            self.list.remove(b);
+            self.drop_asks(ed, |q| q.buf == *b);
+        }
         let start = std::time::Instant::now();
-        let mut any = false;
-        while start.elapsed() < std::time::Duration::from_millis(10) {
+        let mut any = !closed.is_empty();
+        loop {
+            if start.elapsed() >= std::time::Duration::from_millis(10) {
+                // more next time round
+                (self.wake)();
+                break;
+            }
             let Ok(msg) = self.rx.try_recv() else { break };
             any = true;
             match msg {
@@ -339,7 +419,20 @@ impl Agents {
                             b.live = false;
                         }
                     }
-                    self.asks.retain(|q| q.buf != buf);
+                    self.drop_asks(ed, |q| q.buf == buf);
+                }
+            }
+        }
+        // a question asked while another prompt was open, or left with Esc
+        if ed.prompt.is_none() {
+            if let Some(q) = self.asks.front() {
+                if !q.shown {
+                    self.ask_next(ed);
+                } else if self.reminded != Some(q.seq) {
+                    self.reminded = Some(q.seq);
+                    self.showing = None;
+                    let name = self.list.get(&q.buf).map_or("agent", |a| a.name.as_str());
+                    ed.info(format!("{name} is waiting for your answer: :agent-answer"));
                 }
             }
         }
@@ -364,32 +457,39 @@ impl Agents {
             return;
         };
         if let Some(msg) = v["error"]["message"].as_str() {
-            put(ed, a, buf, &format!("\n> error: {msg}\n"));
+            let mut text = format!("\n> error: {msg}\n");
+            if matches!(p, Pend::Session) && !a.auth.is_empty() {
+                text.push_str(&format!(
+                    "> sign in, then send again: {}\n",
+                    a.auth.join("; ")
+                ));
+            }
+            put(ed, a, buf, &text);
             return;
         }
         match p {
             Pend::Init => {
-                // Orbit's own MCP server: your selections, diagnostics, and
-                // the commands you use
-                let servers = match (a.mcp, std::env::current_exe()) {
-                    (true, Ok(exe)) => json!([{"name": "orbit", "command": exe,
-                                               "args": ["mcp"], "env": []}]),
-                    _ => json!([]),
-                };
-                let cwd = a.cwd.clone();
-                request(
-                    a,
-                    "session/new",
-                    json!({"cwd": cwd, "mcpServers": servers}),
-                    Pend::Session,
-                );
+                a.auth = v["result"]["authMethods"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|m| {
+                        let name = m["name"].as_str().or(m["id"].as_str()).unwrap_or("?");
+                        match m["description"].as_str() {
+                            Some(d) => format!("{name} ({d})"),
+                            None => name.to_string(),
+                        }
+                    })
+                    .collect();
+                new_session(a);
             }
             Pend::Session => {
                 let Some(s) = v["result"]["sessionId"].as_str().map(String::from) else {
                     put(ed, a, buf, "\n> error: the agent gave no session\n");
                     return;
                 };
-                for text in std::mem::take(&mut a.queued) {
+                if !a.queued.is_empty() {
+                    let text = a.queued.remove(0);
                     prompt(a, &s, &text);
                 }
                 a.session = Some(s);
@@ -398,6 +498,11 @@ impl Agents {
                 let why = v["result"]["stopReason"].as_str().unwrap_or("end_turn");
                 if why != "end_turn" {
                     put(ed, a, buf, &format!("\n> [{why}]\n"));
+                }
+                // one turn at a time: the next one typed meanwhile goes now
+                if let (Some(s), false) = (a.session.clone(), a.queued.is_empty()) {
+                    let text = a.queued.remove(0);
+                    prompt(a, &s, &text);
                 }
             }
         }
@@ -411,7 +516,15 @@ impl Agents {
             Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": e}}),
         };
         let path = PathBuf::from(p["path"].as_str().unwrap_or(""));
-        match v["method"].as_str().unwrap_or("") {
+        let method = v["method"].as_str().unwrap_or("");
+        if method.starts_with("fs/") && !path.is_absolute() {
+            a.conn.send(reply(Err(format!(
+                "{}: paths must be absolute",
+                path.display()
+            ))));
+            return;
+        }
+        match method {
             "fs/read_text_file" => {
                 let r = read_file(ed, &path).map(|text| {
                     // `line` is 1-based; `limit` counts lines
@@ -426,13 +539,10 @@ impl Agents {
             }
             "fs/write_text_file" => {
                 let content = p["content"].as_str().unwrap_or("").to_string();
-                let unsaved = ed
-                    .buffers
-                    .values()
-                    .any(|b| b.modified && b.path.as_deref() == Some(path.as_path()));
+                let unsaved = open_buffer(ed, &path).is_some_and(|b| ed.buffers[&b].modified);
                 if unsaved {
                     // your edits there come first: ask
-                    self.asks.push_back(Ask {
+                    self.push_ask(Ask {
                         buf,
                         id,
                         title: format!("overwrite {} (it has unsaved edits)", path.display()),
@@ -441,10 +551,12 @@ impl Agents {
                             ("reject".into(), "reject_once".into()),
                         ],
                         write: Some((path, content)),
+                        seq: 0,
+                        shown: false,
                     });
                     self.ask_next(ed);
                 } else {
-                    let r = write_file(ed, &path, &content).map(|_| Value::Null);
+                    let r = write_file(ed, &path, &content).map(|_| json!({}));
                     a.conn.send(reply(r));
                 }
             }
@@ -466,12 +578,14 @@ impl Agents {
                         ))
                     })
                     .collect();
-                self.asks.push_back(Ask {
+                self.push_ask(Ask {
                     buf,
                     id,
                     title,
                     options,
                     write: None,
+                    seq: 0,
+                    shown: false,
                 });
                 self.ask_next(ed);
             }
@@ -486,6 +600,23 @@ fn request(a: &mut Agent, method: &str, params: Value, pend: Pend) {
     a.pending.insert(a.next_id, pend);
     a.conn
         .send(json!({"jsonrpc": "2.0", "id": a.next_id, "method": method, "params": params}));
+}
+
+/// Asks for a session in the agent's folder, with Orbit's own MCP server
+/// (your selections, diagnostics, and the commands you use).
+fn new_session(a: &mut Agent) {
+    let servers = match (a.mcp, std::env::current_exe()) {
+        (true, Ok(exe)) => json!([{"name": "orbit", "command": exe.to_string_lossy(),
+                                   "args": ["mcp"], "env": []}]),
+        _ => json!([]),
+    };
+    let cwd = a.cwd.to_string_lossy().into_owned();
+    request(
+        a,
+        "session/new",
+        json!({"cwd": cwd, "mcpServers": servers}),
+        Pend::Session,
+    );
 }
 
 fn prompt(a: &mut Agent, session: &str, text: &str) {
@@ -568,7 +699,15 @@ fn texts(content: &Value) -> String {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|c| c["content"]["text"].as_str())
+        .filter_map(|c| match c["type"].as_str() {
+            // an edit: the file and its new text
+            Some("diff") => Some(format!(
+                "{}\n{}",
+                c["path"].as_str().unwrap_or(""),
+                c["newText"].as_str().unwrap_or("")
+            )),
+            _ => c["content"]["text"].as_str().map(String::from),
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -595,7 +734,14 @@ fn update(ed: &mut Editor, a: &mut Agent, buf: BufferId, u: &Value) {
             };
             let Some(&(mark, _)) = a.tools.get(&id) else {
                 // a new tool call: its status line
-                let pos = ed.buffers[&buf].marks.get(a.out).map_or(0, |m| m.0);
+                let Some(pos) = ed
+                    .buffers
+                    .get(&buf)
+                    .and_then(|b| b.marks.get(a.out))
+                    .map(|m| m.0)
+                else {
+                    return;
+                };
                 let text = line(u, "");
                 let start = put_at(ed, a, buf, pos, "\n");
                 let end = put_at(ed, a, buf, start, &text);
@@ -613,7 +759,9 @@ fn update(ed: &mut Editor, a: &mut Agent, buf: BufferId, u: &Value) {
                 return;
             };
             if u.get("status").is_some() || u.get("title").is_some() {
-                let b = &ed.buffers[&buf];
+                let Some(b) = ed.buffers.get(&buf) else {
+                    return;
+                };
                 let old = b
                     .marks
                     .get(mark)
@@ -641,7 +789,14 @@ fn update(ed: &mut Editor, a: &mut Agent, buf: BufferId, u: &Value) {
             match a.plan {
                 Some(m) => replace(ed, buf, m, &text),
                 None => {
-                    let pos = ed.buffers[&buf].marks.get(a.out).map_or(0, |m| m.0);
+                    let Some(pos) = ed
+                        .buffers
+                        .get(&buf)
+                        .and_then(|b| b.marks.get(a.out))
+                        .map(|m| m.0)
+                    else {
+                        return;
+                    };
                     let start = put_at(ed, a, buf, pos, "\n");
                     let end = put_at(ed, a, buf, start, &text);
                     a.plan = Some(
@@ -673,10 +828,11 @@ fn tool_output(ed: &mut Editor, a: &mut Agent, buf: BufferId, id: &str, text: &s
             m
         }
         None => {
-            let Some((_, e)) = ed.buffers[&buf].marks.get(line) else {
+            let Some((_, e)) = ed.buffers.get(&buf).and_then(|b| b.marks.get(line)) else {
                 return;
             };
-            let start = e + 1; // past the status line's break
+            // past the status line's break (clamped: you may have deleted it)
+            let start = (e + 1).min(ed.buffers[&buf].text.len_chars());
             let end = put_at(ed, a, buf, start, &block);
             ed.buffers
                 .get_mut(&buf)
@@ -694,13 +850,23 @@ fn tool_output(ed: &mut Editor, a: &mut Agent, buf: BufferId, id: &str, text: &s
 
 /// A file as Orbit has it: an open buffer's text (unsaved edits included),
 /// else the disk.
-fn read_file(ed: &Editor, path: &Path) -> Result<String, String> {
-    match ed
-        .buffers
+/// The open buffer for `path`, matched after resolving symlinks and `..`
+/// (`/tmp/x` and `/private/tmp/x` are one file).
+fn open_buffer(ed: &Editor, path: &Path) -> Option<BufferId> {
+    let want = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    ed.buffers
         .values()
-        .find(|b| b.path.as_deref() == Some(path))
-    {
-        Some(b) => Ok(b.text.to_string()),
+        .find(|b| {
+            b.path
+                .as_deref()
+                .is_some_and(|p| p == path || std::fs::canonicalize(p).is_ok_and(|c| c == want))
+        })
+        .map(|b| b.id)
+}
+
+fn read_file(ed: &Editor, path: &Path) -> Result<String, String> {
+    match open_buffer(ed, path) {
+        Some(b) => Ok(ed.buffers[&b].text.to_string()),
         None => std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display())),
     }
 }
@@ -708,13 +874,9 @@ fn read_file(ed: &Editor, path: &Path) -> Result<String, String> {
 /// Writes through Orbit: into the open buffer (one undo step) and saved,
 /// so the agent's next command sees it; else straight to disk.
 fn write_file(ed: &mut Editor, path: &Path, content: &str) -> Result<(), String> {
-    let Some(buf) = ed
-        .buffers
-        .values()
-        .find(|b| b.path.as_deref() == Some(path))
-        .map(|b| b.id)
-    else {
-        return std::fs::write(path, content).map_err(|e| format!("{}: {e}", path.display()));
+    let Some(buf) = open_buffer(ed, path) else {
+        return orbit_core::save::atomic_write(path, &Rope::from_str(content))
+            .map_err(|e| format!("{}: {e}", path.display()));
     };
     let doc = ed.buffers[&buf].text.clone();
     if let Some(change) = crate::lsp::line_diff(&doc, content) {
@@ -787,7 +949,7 @@ pub fn run(
         }
         "agent.cancel" => {
             let buf = rt.editor.borrow().buffer().id;
-            agents.borrow_mut().cancel(buf)
+            agents.borrow_mut().cancel(&mut rt.editor.borrow_mut(), buf)
         }
         "agent.answer" => agents
             .borrow_mut()

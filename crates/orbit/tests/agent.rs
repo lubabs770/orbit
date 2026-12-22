@@ -205,3 +205,81 @@ fn a_missing_agent_says_how_to_install_it() {
             .unwrap_err();
     assert!(e.contains("install: get it somewhere"), "{e}");
 }
+
+#[test]
+fn closing_the_buffer_stops_the_agent_and_space_c_starts_fresh() {
+    let d = temp();
+    let a = app(&d);
+    feed(&a, "<space>c");
+    say(&a, "hi");
+    wait_for(&a, "echo: hi");
+    feed(&a, "<esc>");
+    a.rt.dispatch("buffer.close", &vec!["!".into()], None)
+        .unwrap_or(());
+    a.poll();
+    feed(&a, "<space>c");
+    say(&a, "again");
+    let t = wait_for(&a, "echo: again");
+    assert!(!t.contains("echo: hi"), "a new conversation: {t}");
+}
+
+#[test]
+fn enter_during_a_turn_waits_for_it() {
+    let d = temp();
+    let a = app(&d);
+    feed(&a, "<space>c");
+    say(&a, "slow");
+    wait_for(&a, "thinking");
+    say(&a, "next");
+    // only one session/prompt went out so far
+    std::thread::sleep(Duration::from_millis(200));
+    a.poll();
+    let log = std::fs::read_to_string(d.join("log")).unwrap();
+    assert_eq!(
+        log.matches(r#""method":"session/prompt""#).count(),
+        1,
+        "{log}"
+    );
+    feed(&a, "<C-c>");
+    wait_for(&a, "echo: next");
+}
+
+#[test]
+fn cancel_closes_the_question_it_withdrew() {
+    let d = temp();
+    let a = app(&d);
+    feed(&a, "<space>c");
+    say(&a, "perm");
+    assert!(a.wait_until(Duration::from_secs(10), |a| a
+        .rt
+        .editor
+        .borrow()
+        .prompt
+        .is_some()));
+    a.rt.dispatch("agent.cancel", &vec![], None).unwrap();
+    assert!(
+        a.rt.editor.borrow().prompt.is_none(),
+        "the question's prompt closed"
+    );
+    wait_for(&a, "outcome: cancelled");
+}
+
+#[test]
+fn undo_in_the_agent_buffer_keeps_the_conversation() {
+    let d = temp();
+    let a = app(&d);
+    feed(&a, "<space>c");
+    say(&a, "one");
+    wait_for(&a, "echo: one");
+    feed(&a, "<esc>u");
+    assert!(text(&a).contains("echo: one"));
+}
+
+#[test]
+fn relative_paths_are_refused() {
+    let d = temp();
+    let a = app(&d);
+    feed(&a, "<space>c");
+    say(&a, "read rel.txt");
+    wait_for(&a, "read: ERROR rel.txt: paths must be absolute");
+}

@@ -105,11 +105,12 @@ impl Drop for Conn {
 /// agent's stray log output); `None` at end of stream.
 pub fn read_line_message(r: &mut impl BufRead) -> Option<Value> {
     loop {
-        let mut line = String::new();
-        if r.read_line(&mut line).ok()? == 0 {
+        // bytes, not a String: one non-UTF-8 log line mustn't end the session
+        let mut line = Vec::new();
+        if r.read_until(b'\n', &mut line).ok()? == 0 {
             return None;
         }
-        if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+        if let Ok(v) = serde_json::from_slice::<Value>(&line) {
             if v.is_object() {
                 return Some(v);
             }
