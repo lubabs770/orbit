@@ -51,7 +51,7 @@ fn temp() -> PathBuf {
     std::fs::create_dir_all(d.join("sub")).unwrap();
     std::fs::write(d.join("a.txt"), "A").unwrap();
     std::fs::write(d.join("b.txt"), "B").unwrap();
-    d.canonicalize().unwrap()
+    orbit_core::save::canonical(&d).unwrap()
 }
 
 fn open_dir(app: &App, d: &Path) {

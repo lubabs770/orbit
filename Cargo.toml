@@ -3,16 +3,16 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lubabs770/orbit"
 rust-version = "1.90"
 
 [workspace.dependencies]
-orbit-core = { path = "crates/orbit-core", version = "0.1.0" }
-orbit-lua = { path = "crates/orbit-lua", version = "0.1.0" }
-orbit-tui = { path = "crates/orbit-tui", version = "0.1.0" }
+orbit-core = { path = "crates/orbit-core", version = "0.4.0" }
+orbit-lua = { path = "crates/orbit-lua", version = "0.4.0" }
+orbit-tui = { path = "crates/orbit-tui", version = "0.4.0" }
 ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
 tree-sitter = "0.27"
 streaming-iterator = "0.1"

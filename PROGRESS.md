@@ -121,6 +121,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - packaging/: packaging guide + Homebrew formula template (unpublished)
 
 ## Doing
+- 2026-12-22: repo made public (Sam). Docs site (mdBook from docs/, `.github/workflows/docs.yml`) at https://lubabs770.github.io/orbit/. v0.4.0 (M1–M4) published from main (46c0d53) with Linux and Windows builds; the macOS job was cancelled three times (no GitHub macOS arm64 runner free): rerun `gh run rerun 51143945324 --failed` to attach it. CI is green on all three OSes again (first real run since billing: fixed a clippy lint on Rust 1.100, Windows `\\?\` paths in the folder adapter, two tests that assumed bash). M5 PRs: #8 m5a, #9 m5b, #10 m5c (review fixes in; not merged).
 - M5 (AI): decided 2026-12-22 (decision log in docs/superpowers/specs/M5-proposal.md; all as recommended except 6: a real selection sends only itself). Building M5a (providers, keys, `<space>i`) on branch m5a; M5b and M5c stack on it.
 
 ## Next (follow-ups, none blocking)

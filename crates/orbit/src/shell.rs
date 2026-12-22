@@ -169,7 +169,7 @@ pub fn buffer_cwd(ed: &Editor, buf: BufferId) -> PathBuf {
         })
         .filter(|p| !p.as_os_str().is_empty())
         .or_else(|| std::env::current_dir().ok())
-        .map(|p| p.canonicalize().unwrap_or(p))
+        .map(|p| orbit_core::save::canonical(&p).unwrap_or(p))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -192,7 +192,7 @@ fn resolve_dir(base: &Path, arg: &str) -> Result<PathBuf, String> {
             .join(rest.trim_start_matches(['/', '\\'])),
         None => base.join(arg),
     };
-    let p = p.canonicalize().map_err(|e| format!("{arg}: {e}"))?;
+    let p = orbit_core::save::canonical(&p).map_err(|e| format!("{arg}: {e}"))?;
     if !p.is_dir() {
         return Err(format!("{arg}: not a folder"));
     }

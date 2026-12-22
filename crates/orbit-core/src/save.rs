@@ -5,6 +5,24 @@ use std::path::Path;
 
 use ropey::Rope;
 
+/// `path` with symlinks and `..` resolved, in the plain form: on Windows
+/// without the `\\?\` prefix `canonicalize` adds, where `/` stops being a
+/// separator (so `dir + "/" + name` from Lua would break).
+pub fn canonical(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    let p = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            // not UNC (\\?\UNC\server\share): those need the long form
+            if !rest.starts_with("UNC\\") {
+                return Ok(std::path::PathBuf::from(rest));
+            }
+        }
+    }
+    Ok(p)
+}
+
 pub fn atomic_write(path: &Path, text: &Rope) -> std::io::Result<()> {
     // Write through symlinks (dotfile setups) instead of replacing them.
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());

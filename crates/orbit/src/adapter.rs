@@ -349,7 +349,7 @@ fn absolute(p: &str) -> PathBuf {
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
     };
-    p.canonicalize().unwrap_or(p)
+    orbit_core::save::canonical(&p).unwrap_or(p)
 }
 
 /// Opens `path`: a folder as a listing, anything else as a file.
