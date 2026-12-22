@@ -8,6 +8,7 @@ pub mod graphemes;
 pub mod history;
 pub mod keymap;
 pub mod layout;
+pub mod listing;
 pub mod movement;
 pub mod pairs;
 pub mod save;
