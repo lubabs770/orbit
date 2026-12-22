@@ -59,7 +59,7 @@ Guide: docs/user-guide.md. Example plugins: examples/.
    - **#6 M4b, editable listings:** https://github.com/lubabs770/orbit/pull/6.
      `-` or `orbit .` gives a folder as text (rename, delete to the trash,
      create; `:w` applies), plus `:branches`.
-   - **M4c, runbooks + folding:** PR to come after its review. `<space>r`
+   - **#7 M4c, runbooks + folding:** https://github.com/lubabs770/orbit/pull/7. `<space>r`
      in a markdown block puts the output in a block below, folded when
      long. `session` blocks share a shell.
 
@@ -121,10 +121,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - packaging/: packaging guide + Homebrew formula template (unpublished)
 
 ## Doing
-- M4c: opus review running, then its PR (base m4b). Not merged; Sam merges.
+- Nothing. M4 PRs #5, #6, #7 open (stacked); Sam merges.
 
 ## Next (follow-ups, none blocking)
-- M4 gaps: a pty line over ~1 KB to a program in canonical mode is cut short; runbook sessions and process buffers are Unix-only (Windows uses pipes, no pty); `env` adapter needs a setenv API
+- M4 gaps: a pty line over ~1 KB to a program in canonical mode is cut short; runbook sessions and process buffers are Unix-only (Windows uses pipes, no pty); `env` adapter needs a setenv API; a runbook run is two undo steps; folds don't come back on undo
 - SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
 - File picker: stream the walk from a thread instead of a 400 ms cap
 - Remaining ~150 Helix themes; dynamic grammars; buffer tab line rendering
