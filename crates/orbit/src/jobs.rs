@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 
@@ -79,10 +80,17 @@ fn kill_tree(pid: u32) {
 pub struct Jobs {
     tx: SyncSender<JobMsg>,
     rx: Receiver<JobMsg>,
+    /// What job threads call: wakes the main loop at most once per poll.
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// The main loop's own wake-up, unthrottled.
+    raw_wake: Arc<dyn Fn() + Send + Sync>,
+    /// Set once a wake is in flight; cleared when a poll starts.
+    woken: Arc<AtomicBool>,
+    /// Messages made on the main thread (it must never block on `tx`).
+    local: VecDeque<JobMsg>,
     next: JobId,
-    /// Running jobs: command and process id.
-    running: HashMap<JobId, (String, u32)>,
+    /// Running jobs: command, process id, already killed.
+    running: HashMap<JobId, (String, u32, bool)>,
     queued: VecDeque<(JobId, Spec)>,
     /// Most jobs run at once; the rest wait in `queued`.
     pub max: usize,
@@ -95,6 +103,9 @@ impl Default for Jobs {
             tx,
             rx,
             wake: Arc::new(|| {}),
+            raw_wake: Arc::new(|| {}),
+            woken: Arc::new(AtomicBool::new(false)),
+            local: VecDeque::new(),
             next: 0,
             running: HashMap::new(),
             queued: VecDeque::new(),
@@ -106,7 +117,18 @@ impl Default for Jobs {
 impl Jobs {
     /// Called from job threads after each message, to wake the main loop.
     pub fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
-        self.wake = wake;
+        let (raw, woken) = (wake.clone(), self.woken.clone());
+        self.wake = Arc::new(move || {
+            if !woken.swap(true, Ordering::AcqRel) {
+                raw();
+            }
+        });
+        self.raw_wake = wake;
+    }
+
+    /// Call before draining: the next job message wakes the loop again.
+    pub fn begin_poll(&self) {
+        self.woken.store(false, Ordering::Release);
     }
 
     /// Starts `spec`, or queues it past the concurrency cap. The id is
@@ -142,10 +164,9 @@ impl Jobs {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let _ = self
-                    .tx
-                    .send(JobMsg::Done(id, Err(format!("{}: {e}", spec.command))));
-                (self.wake)();
+                self.local
+                    .push_back(JobMsg::Done(id, Err(format!("{}: {e}", spec.command))));
+                (self.raw_wake)();
                 return;
             }
         };
@@ -167,7 +188,7 @@ impl Jobs {
         .into_iter()
         .flatten()
         .collect();
-        self.running.insert(id, (spec.command, child.id()));
+        self.running.insert(id, (spec.command, child.id(), false));
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let handles: Vec<_> = readers
@@ -204,7 +225,10 @@ impl Jobs {
     /// Next message from any job, without blocking. Starts queued jobs as
     /// running ones finish.
     pub fn try_recv(&mut self) -> Option<JobMsg> {
-        let msg = self.rx.try_recv().ok()?;
+        let msg = match self.local.pop_front() {
+            Some(m) => m,
+            None => self.rx.try_recv().ok()?,
+        };
         if let JobMsg::Done(id, _) = &msg {
             self.running.remove(id);
             while self.running.len() < self.max {
@@ -218,19 +242,24 @@ impl Jobs {
     }
 
     pub fn kill(&mut self, id: JobId) {
-        if let Some((_, pid)) = self.running.get(&id) {
-            kill_tree(*pid);
+        // once: after the waiter reaps the shell its pid may be reused
+        if let Some((_, pid, killed)) = self.running.get_mut(&id) {
+            if !*killed {
+                *killed = true;
+                kill_tree(*pid);
+            }
         }
         if let Some(i) = self.queued.iter().position(|(q, _)| *q == id) {
             self.queued.remove(i);
-            let _ = self.tx.try_send(JobMsg::Done(id, Err("cancelled".into())));
-            (self.wake)();
+            self.local
+                .push_back(JobMsg::Done(id, Err("cancelled".into())));
+            (self.raw_wake)();
         }
     }
 
     /// Wakes the main loop (when a poll stopped early with work left).
     pub fn wake(&self) {
-        (self.wake)();
+        (self.raw_wake)();
     }
 
     pub fn is_idle(&self) -> bool {
@@ -242,7 +271,7 @@ impl Jobs {
         let mut v: Vec<_> = self
             .running
             .iter()
-            .map(|(id, (c, _))| (*id, c.clone()))
+            .map(|(id, (c, _, _))| (*id, c.clone()))
             .collect();
         v.extend(self.queued.iter().map(|(id, s)| (*id, s.command.clone())));
         v.sort();
@@ -253,8 +282,10 @@ impl Jobs {
 impl Drop for Jobs {
     /// Nothing outlives the editor: quitting kills every job's process tree.
     fn drop(&mut self) {
-        for (_, pid) in self.running.values() {
-            kill_tree(*pid);
+        for (_, pid, killed) in self.running.values() {
+            if !killed {
+                kill_tree(*pid);
+            }
         }
     }
 }
@@ -402,5 +433,16 @@ mod tests {
             msgs.contains(&JobMsg::Out(1, "err\n".into(), true)),
             "{msgs:?}"
         );
+    }
+
+    #[test]
+    fn a_failed_start_reports_without_blocking() {
+        let mut j = Jobs::default();
+        let id = j.spawn(Spec {
+            command: "echo x".into(),
+            cwd: Some("/no/such/folder/orbit".into()),
+            stdin: None,
+        });
+        assert!(matches!(j.try_recv(), Some(JobMsg::Done(i, Err(_))) if i == id));
     }
 }

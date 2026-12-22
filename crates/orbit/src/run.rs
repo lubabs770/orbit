@@ -234,6 +234,8 @@ fn main_loop(app: &App) -> Result<(), String> {
                 AppEvent::Input(Event::Key(k)) => {
                     if let Some(key) = to_key(k) {
                         app.handle_key(key);
+                        // output held back during insert mode goes in on <esc>
+                        app.poll_jobs();
                     }
                 }
                 AppEvent::Input(Event::Mouse(m)) => {

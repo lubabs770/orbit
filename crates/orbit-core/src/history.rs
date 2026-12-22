@@ -213,6 +213,11 @@ impl History {
     /// Merges the newest `n` revisions into one undo step, if they are a
     /// plain chain ending at the current revision (nothing else happened
     /// in between). Used for a streamed command: many chunks, one undo.
+    /// True while an undo group (insert mode, a running command) is open.
+    pub fn in_group(&self) -> bool {
+        self.depth > 0 || self.pending.is_some()
+    }
+
     pub fn squash_last(&mut self, n: usize) -> bool {
         // an open group (insert mode) holds someone else's changes: the
         // newest revisions may not be what the caller counted

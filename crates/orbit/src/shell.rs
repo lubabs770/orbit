@@ -108,6 +108,8 @@ pub struct Shell {
     outputs: Vec<(BufferId, u64, u64, Option<JobId>)>,
     /// Source buffer -> its `*run*` output buffer.
     run_buffers: HashMap<BufferId, BufferId>,
+    /// Streams that ended while their buffer was in insert mode.
+    deferred: Vec<(JobId, Result<i32, String>)>,
 }
 
 impl Drop for Shell {
@@ -354,13 +356,18 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
                 // the same command line run again (matched by line, so
                 // editing the line's start still counts as the same one)
                 let doc = ed.text().clone();
-                let previous = sh.outputs.iter().position(|(b, cm, _, _)| {
+                let marks = &ed.buffers[&src].marks;
+                // forget outputs whose command line was deleted
+                sh.outputs.retain(|(b, cm, _, job)| {
+                    *b != src || job.is_some() || marks.get(*cm).is_some_and(|m| m.1 > m.0)
+                });
+                let le = line_end(doc.slice(..), line);
+                let previous = sh.outputs.iter().position(|(b, cm, om, _)| {
                     *b == src
-                        && ed.buffers[&src]
-                            .marks
-                            .get(*cm)
-                            .map(|m| doc.char_to_line(m.0.min(doc.len_chars())))
-                            == Some(line)
+                        && marks.get(*cm).is_some_and(|m| {
+                            m.1 > m.0 && doc.char_to_line(m.0.min(doc.len_chars())) == line
+                        })
+                        && marks.get(*om).is_some_and(|m| m.0 > le)
                 });
                 let out_mark = match previous {
                     Some(i) => {
@@ -561,6 +568,28 @@ fn run_command(
         ed.focus = back;
     }
     if first_chunk {
+        // a new run replaces the last one: stop what is still streaming
+        let mut sh = shell.borrow_mut();
+        let old: Vec<JobId> = sh
+            .targets
+            .iter()
+            .filter(|(_, (b, _))| *b == out)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in old {
+            sh.jobs.kill(id);
+            if let Some((
+                _,
+                Target::Stream {
+                    cleanup: Some(p), ..
+                },
+            )) = sh.targets.remove(&id)
+            {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    if first_chunk {
         let doc = ed.buffers[&out].text.clone();
         if doc.len_chars() > 0 {
             ed.apply_to_buffer(out, Transaction::change(&doc, [(0, doc.len_chars(), None)]));
@@ -588,6 +617,13 @@ impl App {
     /// so a flooding program can't starve the keyboard.
     pub fn poll_jobs(&self) -> bool {
         let start = Instant::now();
+        self.shell.borrow().jobs.begin_poll();
+        let mut any = self.flush_held();
+        let deferred = std::mem::take(&mut self.shell.borrow_mut().deferred);
+        any |= !deferred.is_empty();
+        for (id, result) in deferred {
+            self.job_done(id, result);
+        }
         let mut msgs: Vec<JobMsg> = Vec::new();
         let mut more = false;
         loop {
@@ -607,7 +643,7 @@ impl App {
             }
             msgs.push(m);
         }
-        let any = !msgs.is_empty();
+        any |= !msgs.is_empty();
         for m in msgs {
             match m {
                 JobMsg::Out(id, chunk, is_err) => self.job_output(id, chunk, is_err),
@@ -616,6 +652,58 @@ impl App {
         }
         if more {
             self.shell.borrow().jobs.wake();
+        }
+        if any {
+            // job.finished hooks, and anything output edits trigger
+            self.rt.fire_events();
+        }
+        any
+    }
+
+    fn in_group(&self, buf: BufferId) -> bool {
+        let ed = self.rt.editor.borrow();
+        ed.buffers.get(&buf).is_some_and(|b| b.history.in_group())
+    }
+
+    /// Streams output held back while its buffer was in insert mode, so it
+    /// never joins the typing's undo step.
+    fn flush_held(&self) -> bool {
+        let ready: Vec<(JobId, BufferId, u64, String)> = {
+            let mut sh = self.shell.borrow_mut();
+            let held: Vec<(JobId, BufferId, u64)> = sh
+                .targets
+                .iter()
+                .filter_map(|(id, (_, t))| match t {
+                    Target::Stream {
+                        buf,
+                        mark,
+                        live: true,
+                        held,
+                        ..
+                    } if !held.is_empty() => Some((*id, *buf, *mark)),
+                    _ => None,
+                })
+                .collect();
+            let ed = self.rt.editor.borrow();
+            held.into_iter()
+                .filter(|(_, b, _)| !ed.buffers.get(b).is_some_and(|b| b.history.in_group()))
+                .filter_map(|(id, b, m)| match sh.targets.get_mut(&id) {
+                    Some((_, Target::Stream { held, .. })) => {
+                        Some((id, b, m, std::mem::take(held)))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let any = !ready.is_empty();
+        for (id, buf, mark, text) in ready {
+            if let Some(rev) = self.append_to_mark(buf, mark, &text) {
+                if let Some((_, Target::Stream { revs, .. })) =
+                    self.shell.borrow_mut().targets.get_mut(&id)
+                {
+                    revs.push(rev);
+                }
+            }
         }
         any
     }
@@ -676,12 +764,20 @@ impl App {
                     return;
                 }
                 *ends_with_newline = chunk.ends_with('\n');
-                if !*live {
+                let (buf, mark) = (*buf, *mark);
+                if !*live || !held.is_empty() {
                     held.push_str(&chunk);
                     return;
                 }
-                let (buf, mark) = (*buf, *mark);
                 drop(sh);
+                if self.in_group(buf) {
+                    if let Some((_, Target::Stream { held, .. })) =
+                        self.shell.borrow_mut().targets.get_mut(&id)
+                    {
+                        held.push_str(&chunk);
+                    }
+                    return;
+                }
                 if let Some(rev) = self.append_to_mark(buf, mark, &chunk) {
                     if let Some((_, Target::Stream { revs, .. })) =
                         self.shell.borrow_mut().targets.get_mut(&id)
@@ -724,6 +820,20 @@ impl App {
     }
 
     fn job_done(&self, id: JobId, result: Result<i32, String>) {
+        let stream_buf = match self.shell.borrow().targets.get(&id) {
+            Some((
+                _,
+                Target::Stream {
+                    buf, live: true, ..
+                },
+            )) => Some(*buf),
+            _ => None,
+        };
+        if stream_buf.is_some_and(|b| self.in_group(b)) {
+            // finish once insert mode ends, so the output stays its own step
+            self.shell.borrow_mut().deferred.push((id, result));
+            return;
+        }
         let Some((_, target)) = self.shell.borrow_mut().targets.remove(&id) else {
             return;
         };

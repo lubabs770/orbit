@@ -339,7 +339,42 @@ fn job_finished_reaches_lua() {
     );
     feed(&app, "<A-!>");
     wait(&app);
-    app.rt.fire_events();
     let got: String = app.rt.lua.globals().get("last_job").unwrap();
     assert_eq!(got, "exit 3=3");
+}
+
+#[test]
+fn rerun_after_deleting_the_command_and_output_starts_fresh() {
+    let app = app("echo a\nnext");
+    feed(&app, "<A-!>");
+    wait(&app);
+    assert_eq!(text(&app), "echo a\na\nnext");
+    feed(&app, "ggxdxdOecho b<esc>");
+    assert_eq!(text(&app), "echo b\nnext");
+    feed(&app, "<A-!>");
+    wait(&app);
+    assert_eq!(text(&app), "echo b\nb\nnext", "output below, never above");
+}
+
+#[test]
+fn output_waits_out_insert_mode() {
+    let app = app("sleep 0.3; echo b\nz");
+    feed(&app, "<A-!>");
+    feed(&app, "jA X");
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    app.poll_jobs();
+    assert_eq!(
+        text(&app),
+        "sleep 0.3; echo b\nz X",
+        "nothing lands mid-typing"
+    );
+    feed(&app, "<esc>");
+    wait(&app);
+    assert_eq!(text(&app), "sleep 0.3; echo b\nb\nz X");
+    feed(&app, "u");
+    assert_eq!(
+        text(&app),
+        "sleep 0.3; echo b\nz X",
+        "undo takes the output, not the typing"
+    );
 }
