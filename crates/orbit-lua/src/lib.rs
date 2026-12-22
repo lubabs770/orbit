@@ -333,6 +333,14 @@ impl Runtime {
     }
 
     /// Runs a chunk of Lua; errors are reported and returned.
+    /// Evaluates a Lua expression (`orbit.lsp.languages`) as JSON; `None`
+    /// if it fails or is nil. Functions are left out.
+    pub fn eval_json(&self, expr: &str) -> Option<serde_json::Value> {
+        let v: mlua::Value = self.lua.load(format!("return {expr}")).eval().ok()?;
+        let j = lua_to_json(&v, 0);
+        (!j.is_null()).then_some(j)
+    }
+
     pub fn exec(&self, code: &str, chunk_name: &str) -> Result<(), String> {
         self.enter();
         let r = self
@@ -451,5 +459,47 @@ pub fn lua_error_text(e: &mlua::Error) -> String {
         mlua::Error::RuntimeError(s) | mlua::Error::SyntaxError { message: s, .. } => s.clone(),
         mlua::Error::ExternalError(e) => e.to_string(),
         other => other.to_string(),
+    }
+}
+
+fn lua_to_json(v: &mlua::Value, depth: usize) -> serde_json::Value {
+    use serde_json::Value as J;
+    if depth > 32 {
+        return J::Null;
+    }
+    match v {
+        mlua::Value::Boolean(b) => J::Bool(*b),
+        mlua::Value::Integer(i) => J::from(*i),
+        mlua::Value::Number(n) => serde_json::Number::from_f64(*n).map_or(J::Null, J::Number),
+        mlua::Value::String(s) => J::String(s.to_string_lossy().to_string()),
+        mlua::Value::Table(t) => {
+            let n = t.raw_len();
+            let pairs: Vec<(mlua::Value, mlua::Value)> = t.pairs().flatten().collect();
+            if n > 0 && pairs.len() == n {
+                J::Array(
+                    (1..=n)
+                        .map(|i| lua_to_json(&t.raw_get(i).unwrap_or(mlua::Value::Nil), depth + 1))
+                        .collect(),
+                )
+            } else if pairs.is_empty() {
+                J::Object(Default::default())
+            } else {
+                J::Object(
+                    pairs
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            let key = match k {
+                                mlua::Value::String(s) => s.to_string_lossy().to_string(),
+                                mlua::Value::Integer(i) => i.to_string(),
+                                _ => return None,
+                            };
+                            let j = lua_to_json(v, depth + 1);
+                            (!matches!(v, mlua::Value::Function(_))).then_some((key, j))
+                        })
+                        .collect(),
+                )
+            }
+        }
+        _ => J::Null,
     }
 }

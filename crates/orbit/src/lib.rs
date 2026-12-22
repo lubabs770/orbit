@@ -6,6 +6,7 @@ pub mod cli;
 pub mod clipboard;
 pub mod ctl;
 pub mod jobs;
+pub mod lsp;
 pub mod picker;
 pub mod recovery;
 pub mod rpc;

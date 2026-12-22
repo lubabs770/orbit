@@ -35,6 +35,7 @@ pub struct App {
     pub rt: Rc<Runtime>,
     pub host: Rc<RefCell<Host>>,
     pub shell: Rc<RefCell<crate::shell::Shell>>,
+    pub lsp: Rc<RefCell<crate::lsp::Lsp>>,
 }
 
 const HOST_COMMANDS: &[(&str, &str)] = &[
@@ -94,7 +95,11 @@ pub fn default_runtime_dir() -> PathBuf {
 impl App {
     pub fn new(opts: AppOptions) -> Result<App, String> {
         let mut ed = Editor::new();
-        for (name, desc) in HOST_COMMANDS.iter().chain(crate::shell::COMMANDS) {
+        for (name, desc) in HOST_COMMANDS
+            .iter()
+            .chain(crate::shell::COMMANDS)
+            .chain(crate::lsp::COMMANDS)
+        {
             ed.commands
                 .define(name, desc, Handler::Host(name.to_string()));
         }
@@ -111,10 +116,12 @@ impl App {
             theme_before: None,
         }));
         let shell = Rc::new(RefCell::new(crate::shell::Shell::default()));
+        let lsp = Rc::new(RefCell::new(crate::lsp::Lsp::default()));
         {
-            let (host, shell) = (host.clone(), shell.clone());
+            let (host, shell, lsp) = (host.clone(), shell.clone(), lsp.clone());
             rt.set_host(Rc::new(move |rt, name, args| {
                 crate::shell::run(rt, &shell, name, args)
+                    .or_else(|| crate::lsp::run(rt, &lsp, &host, &shell, name, args))
                     .unwrap_or_else(|| run_host(rt, &host, name, args))
             }));
         }
@@ -127,7 +134,12 @@ impl App {
                 let _ = rt.exec_file(&init);
             }
         }
-        let app = App { rt, host, shell };
+        let app = App {
+            rt,
+            host,
+            shell,
+            lsp,
+        };
         let theme = app.rt.editor.borrow().options.theme.clone();
         if let Err(e) = app.set_theme(&theme) {
             app.rt.editor.borrow_mut().error(e);
@@ -162,7 +174,135 @@ impl App {
             self.picker_key(key);
             return;
         }
+        if self.popup_key(&key) {
+            return;
+        }
         let _ = self.rt.handle_key(key);
+        self.after_key(&key);
+    }
+
+    /// Keys the completion list or a hover take; `true` if consumed.
+    fn popup_key(&self, key: &Key) -> bool {
+        let kind = match &self.rt.editor.borrow().popup {
+            Some(p) => p.kind.clone(),
+            None => return false,
+        };
+        let (rt, lsp) = (&self.rt, &self.lsp);
+        let ctrl = key.mods.ctrl;
+        match kind.as_str() {
+            "completion" => {
+                let moved = lsp.borrow().completion.as_ref().map(|c| c.moved);
+                let Some(moved) = moved else { return false };
+                match key.code {
+                    KeyCode::Down => crate::lsp::move_completion(rt, lsp, 1),
+                    KeyCode::Char('n') if ctrl => crate::lsp::move_completion(rt, lsp, 1),
+                    KeyCode::Up => crate::lsp::move_completion(rt, lsp, -1),
+                    KeyCode::Char('p') if ctrl => crate::lsp::move_completion(rt, lsp, -1),
+                    KeyCode::Tab => crate::lsp::accept_completion(rt, lsp),
+                    KeyCode::Char('y') if ctrl => crate::lsp::accept_completion(rt, lsp),
+                    // Enter is a newline unless you picked an item
+                    KeyCode::Enter if moved => crate::lsp::accept_completion(rt, lsp),
+                    KeyCode::Esc => crate::lsp::close_completion(rt, lsp),
+                    _ => return false,
+                }
+                true
+            }
+            "hover" => {
+                self.rt.editor.borrow_mut().popup = None;
+                key.code == KeyCode::Esc
+            }
+            _ => false,
+        }
+    }
+
+    /// Completion as you type, and signature help, after a key in insert mode.
+    fn after_key(&self, key: &Key) {
+        let (rt, lsp) = (&self.rt, &self.lsp);
+        let (insert, auto) = {
+            let ed = rt.editor.borrow();
+            (
+                ed.mode == orbit_core::Mode::Insert,
+                ed.options.completion_auto,
+            )
+        };
+        if !insert {
+            crate::lsp::close_completion(rt, lsp);
+            let mut ed = rt.editor.borrow_mut();
+            if ed.popup.as_ref().is_some_and(|p| p.kind == "signature") {
+                ed.popup = None;
+            }
+            return;
+        }
+        let open = lsp.borrow().completion.is_some();
+        match key.code {
+            KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt => {
+                let word = c.is_alphanumeric() || c == '_';
+                let trigger = crate::lsp::trigger_chars(rt, lsp, false).contains(&c);
+                if open && word {
+                    crate::lsp::refilter(rt, lsp);
+                } else if trigger && auto {
+                    crate::lsp::request_completion(rt, lsp, Some(c));
+                } else if word && auto {
+                    crate::lsp::request_completion(rt, lsp, None);
+                } else {
+                    crate::lsp::close_completion(rt, lsp);
+                }
+                if crate::lsp::trigger_chars(rt, lsp, true).contains(&c) {
+                    let _ = rt.dispatch("lsp.signature", &vec![], None);
+                } else if c == ')' {
+                    let mut ed = rt.editor.borrow_mut();
+                    if ed.popup.as_ref().is_some_and(|p| p.kind == "signature") {
+                        ed.popup = None;
+                    }
+                }
+            }
+            KeyCode::Backspace if open => crate::lsp::refilter(rt, lsp),
+            _ if open => crate::lsp::close_completion(rt, lsp),
+            _ => {}
+        }
+    }
+
+    /// Everything that arrives from outside: job output, language servers.
+    pub fn poll(&self) -> bool {
+        let a = self.poll_jobs();
+        let b = self.poll_lsp();
+        a || b
+    }
+
+    /// Syncs documents to language servers and handles their messages.
+    pub fn poll_lsp(&self) -> bool {
+        self.lsp.borrow_mut().sync(&self.rt);
+        let start = std::time::Instant::now();
+        let mut any = false;
+        while start.elapsed() < std::time::Duration::from_millis(10) {
+            let msg = self.lsp.borrow_mut().try_recv();
+            let Some(msg) = msg else { break };
+            any = true;
+            let handled = self
+                .lsp
+                .borrow_mut()
+                .handle(msg, &mut self.rt.editor.borrow_mut());
+            if let Some(h) = handled {
+                crate::lsp::apply_handled(&self.rt, &self.lsp, &self.host, h);
+            }
+        }
+        if any {
+            self.rt.fire_events();
+        }
+        any
+    }
+
+    /// Waits until `f` holds, polling (tests).
+    pub fn wait_until(&self, timeout: std::time::Duration, f: impl Fn(&App) -> bool) -> bool {
+        let end = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < end {
+            self.poll();
+            if f(self) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
     }
 
     /// Pasted text goes in at every cursor as one undo step.
@@ -304,6 +444,13 @@ impl App {
                 if let Err(e) = self.set_theme(&p.items[i]) {
                     self.rt.editor.borrow_mut().error(e);
                 }
+            }
+            PickerKind::Locations(targets) => {
+                let (path, pos, utf8) = &targets[i];
+                crate::lsp::jump_to_path(&self.rt, path, pos, *utf8);
+            }
+            PickerKind::Actions(server, actions) => {
+                crate::lsp::run_action(&self.rt, &self.lsp, *server, &actions[i], true);
             }
         }
     }

@@ -777,6 +777,16 @@ impl Editor {
     }
 
     /// Runs a native command (inside an undo group) and restores invariants.
+    /// Runs the built-in `name` even if something replaced it.
+    pub fn run_builtin(&mut self, name: &str, args: &Args) -> Result<(), String> {
+        let f = crate::commands::native(name).ok_or_else(|| format!("unknown command: {name}"))?;
+        self.begin_group();
+        let r = f(self, args);
+        self.end_group();
+        self.finish_command();
+        r
+    }
+
     pub fn run_native(&mut self, name: &str, args: &Args) -> Result<(), String> {
         let handler = match self.commands.get(name) {
             Some(e) => e.handler.clone(),
@@ -998,6 +1008,10 @@ impl Editor {
             "bp" | "bprev" => "buffer.prev",
             "cd" => return Ok(whole_rest("shell.cd")),
             "jobs" => "shell.jobs",
+            "health" | "checkhealth" => "health",
+            "format" | "fmt" => "lsp.format",
+            "lsp-restart" => "lsp.restart",
+            "rename" => return Ok(whole_rest("lsp.rename")),
             "pipe" => return Ok(whole_rest("shell.pipe")),
             "earlier" | "ea" => "history.earlier",
             "later" | "lat" => "history.later",
