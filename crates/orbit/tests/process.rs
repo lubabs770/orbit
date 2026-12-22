@@ -254,3 +254,62 @@ fn repl_attach_points_a_file_at_a_process_buffer() {
     });
     assert!(ok, "{:?}", process_text(&a));
 }
+
+#[test]
+fn a_long_line_to_a_busy_program_never_blocks_the_editor() {
+    let a = app();
+    open(&a, "sleep 5");
+    let long = "x".repeat(200_000);
+    let t = std::time::Instant::now();
+    a.rt.exec(
+        &format!("orbit.process.send(orbit.buffer.current().id, '{long}')"),
+        "=t",
+    )
+    .unwrap();
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "send returned at once"
+    );
+    feed(&a, "<C-c>");
+    wait_text(&a, "[exited");
+}
+
+#[test]
+fn exit_is_seen_while_a_background_job_holds_the_terminal() {
+    let a = app();
+    open(&a, "sleep 30 & echo started");
+    wait_text(&a, "[exited 0]");
+    assert!(!a.rt.editor.borrow().buffer().live);
+    feed(&a, "<esc>:bc<ret>");
+    a.poll();
+}
+
+#[test]
+fn closing_a_shell_stops_its_background_jobs() {
+    let a = app();
+    let marker = std::env::temp_dir().join(format!("orbit-bg-{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    open(&a, "sh -i");
+    std::thread::sleep(Duration::from_millis(300));
+    a.poll();
+    let job = format!("(sleep 1; touch {}) &", marker.display());
+    feed(&a, &format!("{job}<ret>"));
+    std::thread::sleep(Duration::from_millis(300));
+    a.poll();
+    feed(&a, "<esc>:bc<ret>");
+    a.poll();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        !marker.exists(),
+        "the background job was stopped with the shell"
+    );
+}
+
+#[test]
+fn an_exited_buffer_is_plain_text_again() {
+    let a = app();
+    open(&a, "true");
+    wait_text(&a, "[exited 0]");
+    feed(&a, "<ret>x");
+    assert!(text(&a).ends_with("\nx"), "{:?}", text(&a));
+}

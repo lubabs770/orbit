@@ -1116,12 +1116,18 @@ fn quit(e: &mut Editor) -> R {
             b.name()
         ));
     }
-    let live = e.buffers.values().filter(|b| b.live).count();
-    if live > 0 && !e.quit_warned {
-        e.quit_warned = true;
-        let s = if live == 1 { "" } else { "es" };
+    let live: Vec<_> = e
+        .buffers
+        .values()
+        .filter(|b| b.live)
+        .map(|b| b.id)
+        .collect();
+    if !live.is_empty() && e.quit_warned != live {
+        let s = if live.len() == 1 { "" } else { "es" };
+        let live_n = live.len();
+        e.quit_warned = live;
         return Err(format!(
-            "{live} process{s} running: :q again stops them and quits"
+            "{live_n} process{s} running: :q again stops them and quits"
         ));
     }
     e.should_quit = true;

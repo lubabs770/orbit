@@ -17,8 +17,9 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,6 +52,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
 const MAX_LINES: usize = 20_000;
 /// Longest one poll may spend applying output.
 const POLL_BUDGET: Duration = Duration::from_millis(10);
+/// How long after sending an echo of it is expected.
+const ECHO_WAIT: Duration = Duration::from_secs(1);
 /// Chunks buffered before reader threads wait.
 const BACKLOG: usize = 1024;
 
@@ -62,14 +65,23 @@ enum Msg {
 struct Proc {
     command: String,
     pid: u32,
-    /// The program's input; `None` after Ctrl-d on pipes.
-    writer: Option<Box<dyn Write + Send>>,
+    /// Bytes for the program's input, written by a thread (a program that
+    /// isn't reading must never block the editor); `None` after Ctrl-d on
+    /// pipes.
+    input: Option<Sender<Vec<u8>>>,
+    /// The PTY, for asking which process group is in the foreground.
+    #[cfg(unix)]
+    master: std::os::fd::OwnedFd,
     pty: bool,
+    /// Set once the program has been waited for: its pid may be reused.
+    reaped: Arc<AtomicBool>,
     /// Insertion point for output; the text after it is the input line.
     mark: u64,
     strip: Strip,
     /// What the terminal will echo back for the last input sent.
     echo: String,
+    /// When `echo` was set: an echo comes back at once or not at all.
+    echo_at: Instant,
     /// An incomplete UTF-8 sequence from the last chunk.
     partial: Vec<u8>,
     history: Vec<String>,
@@ -99,12 +111,64 @@ impl Default for Procs {
 }
 
 impl Drop for Procs {
-    /// Nothing outlives the editor.
+    /// Nothing outlives the editor: hang up, give programs a moment, then
+    /// kill what is left.
     fn drop(&mut self) {
-        for p in self.procs.values().filter(|p| !p.exited) {
-            crate::jobs::kill_tree(p.pid);
+        let live: Vec<&Proc> = self.procs.values().filter(|p| !p.exited).collect();
+        for p in &live {
+            hang_up(p);
+        }
+        if !live.is_empty() {
+            std::thread::sleep(GRACE);
+        }
+        for p in live {
+            if !p.reaped.load(Ordering::Acquire) {
+                crate::jobs::kill_tree(p.pid);
+            }
         }
     }
+}
+
+/// How long a hung-up program gets before it is killed.
+const GRACE: Duration = Duration::from_millis(300);
+
+/// The terminal's foreground process group (the job you'd Ctrl-c).
+#[cfg(unix)]
+fn foreground(p: &Proc) -> Option<i32> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: plain ioctl wrapper on an fd we own.
+    let g = unsafe { libc::tcgetpgrp(p.master.as_raw_fd()) };
+    (g > 0).then_some(g)
+}
+
+/// SIGHUP to the foreground job and the program's own group, as a closing
+/// terminal does: shells pass it on to their background jobs.
+fn hang_up(p: &Proc) {
+    if p.reaped.load(Ordering::Acquire) {
+        return;
+    }
+    #[cfg(unix)]
+    // SAFETY: plain syscalls; negative pids target process groups.
+    unsafe {
+        if let Some(g) = foreground(p) {
+            libc::kill(-g, libc::SIGHUP);
+        }
+        libc::kill(-(p.pid as i32), libc::SIGHUP);
+    }
+    #[cfg(not(unix))]
+    crate::jobs::kill_tree(p.pid);
+}
+
+/// Hangs up, then kills the group if the program is still there.
+fn stop(p: &Proc) {
+    hang_up(p);
+    let (pid, reaped) = (p.pid, p.reaped.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(GRACE);
+        if !reaped.load(Ordering::Acquire) {
+            crate::jobs::kill_tree(pid);
+        }
+    });
 }
 
 /// Removes terminal control sequences and control characters, keeping
@@ -214,6 +278,8 @@ struct Spawned {
     writer: Box<dyn Write + Send>,
     readers: Vec<Box<dyn Read + Send>>,
     child: std::process::Child,
+    #[cfg(unix)]
+    master: std::os::fd::OwnedFd,
     pty: bool,
 }
 
@@ -246,11 +312,15 @@ fn spawn(command: &str, cwd: &std::path::Path) -> Result<Spawned, String> {
     }
     // SAFETY: openpty just returned these fds; we own them from here on.
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-    // the child must not inherit the master, or EOF never comes
-    // SAFETY: plain fcntl on an fd we own.
-    unsafe {
+    // nothing else we spawn may inherit them (a stray copy of the slave
+    // keeps the reader from ever seeing the end); the child's 0/1/2 are
+    // dups, which don't carry the flag
+    for fd in [&master, &slave] {
         use std::os::fd::AsRawFd;
-        libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        // SAFETY: plain fcntl on an fd we own.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(format!("pty: {}", std::io::Error::last_os_error()));
+        }
     }
     let dup = |fd: &OwnedFd| fd.try_clone().map_err(|e| e.to_string());
     let mut cmd = command_for(command);
@@ -277,12 +347,13 @@ fn spawn(command: &str, cwd: &std::path::Path) -> Result<Spawned, String> {
     let child = cmd.spawn().map_err(|e| format!("{command}: {e}"))?;
     drop(slave);
     let reader = std::fs::File::from(dup(&master)?);
-    let writer = std::fs::File::from(master);
+    let writer = std::fs::File::from(dup(&master)?);
     Ok(Spawned {
         pid: child.id(),
         writer: Box::new(writer),
         readers: vec![Box::new(reader)],
         child,
+        master,
         pty: true,
     })
 }
@@ -374,36 +445,61 @@ impl Procs {
         let mark = b.marks.add(0, 0);
         let Spawned {
             pid,
-            writer,
+            mut writer,
             readers,
             mut child,
+            #[cfg(unix)]
+            master,
             pty,
         } = s;
-        let (tx, wake) = (self.tx.clone(), self.wake.clone());
+        let (input, input_rx) = channel::<Vec<u8>>();
         std::thread::spawn(move || {
-            let handles: Vec<_> = readers
-                .into_iter()
-                .map(|mut r| {
-                    let (tx, wake) = (tx.clone(), wake.clone());
-                    std::thread::spawn(move || {
-                        let mut chunk = [0u8; 8192];
-                        // a PTY reports EIO once the program is gone
-                        while let Ok(n) = r.read(&mut chunk) {
-                            if n == 0 || tx.send(Msg::Out(buf, chunk[..n].to_vec())).is_err() {
+            for bytes in input_rx {
+                if writer
+                    .write_all(&bytes)
+                    .and_then(|_| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let left = Arc::new(AtomicUsize::new(readers.len()));
+        for mut r in readers {
+            let (tx, wake, left) = (self.tx.clone(), self.wake.clone(), left.clone());
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match r.read(&mut chunk) {
+                        Ok(n) if n > 0 => {
+                            if tx.send(Msg::Out(buf, chunk[..n].to_vec())).is_err() {
                                 break;
                             }
                             wake();
                         }
-                    })
-                })
-                .collect();
-            for h in handles {
-                let _ = h.join();
-            }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        // end, or EIO: a PTY says that once nobody holds it
+                        _ => break,
+                    }
+                }
+                left.fetch_sub(1, Ordering::AcqRel);
+            });
+        }
+        // the exit is noticed even when a background job still holds the
+        // terminal (`sleep 300 & exit`)
+        let reaped = Arc::new(AtomicBool::new(false));
+        let (tx, wake, done) = (self.tx.clone(), self.wake.clone(), reaped.clone());
+        std::thread::spawn(move || {
             let code = child
                 .wait()
                 .map(|s| s.code().unwrap_or(-1))
                 .map_err(|e| e.to_string());
+            done.store(true, Ordering::Release);
+            // let the last output arrive before the exit line
+            let end = Instant::now() + Duration::from_millis(300);
+            while left.load(Ordering::Acquire) > 0 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = tx.send(Msg::Exit(buf, code));
             wake();
         });
@@ -412,11 +508,15 @@ impl Procs {
             Proc {
                 command,
                 pid,
-                writer: Some(writer),
+                input: Some(input),
+                #[cfg(unix)]
+                master,
                 pty,
+                reaped,
                 mark,
                 strip: Strip::default(),
                 echo: String::new(),
+                echo_at: Instant::now(),
                 partial: Vec::new(),
                 history: Vec::new(),
                 hist: None,
@@ -441,15 +541,18 @@ impl Procs {
         self.procs.contains_key(&buf)
     }
 
+    /// A process buffer whose program still runs.
+    pub fn is_running(&self, buf: BufferId) -> bool {
+        self.procs.get(&buf).is_some_and(|p| !p.exited)
+    }
+
     fn write(&mut self, buf: BufferId, bytes: &[u8]) -> Result<(), String> {
         let p = self.procs.get_mut(&buf).ok_or("not a process buffer")?;
         if p.exited {
             return Err("the program has exited".into());
         }
-        let w = p.writer.as_mut().ok_or("input is closed")?;
-        w.write_all(bytes)
-            .and_then(|_| w.flush())
-            .map_err(|e| e.to_string())
+        let w = p.input.as_ref().ok_or("input is closed")?;
+        w.send(bytes.to_vec()).map_err(|_| "input is closed".into())
     }
 
     /// Sends the input line (everything after the last output) and keeps
@@ -480,26 +583,20 @@ impl Procs {
         let b = &ed.buffers[&buf];
         let (start, _) = b.marks.get(p.mark).ok_or("process buffer lost its mark")?;
         let len = b.text.len_chars();
-        let typed = b.text.slice(start..len).to_string();
-        let shown = format!("{text}\n");
         // text sent from elsewhere goes in before what you were typing
-        let (from, keep) = if keep_input {
-            (start, typed.clone())
+        let keep = if keep_input {
+            b.text.slice(start..len).to_string()
         } else {
-            (start, String::new())
+            String::new()
         };
-        let txn = Transaction::change(&b.text, [(from, len, Some(format!("{shown}{keep}")))]);
+        let shown = format!("{text}\n");
+        let txn = Transaction::change(&b.text, [(start, len, Some(format!("{shown}{keep}")))]);
         ed.apply_to_buffer(buf, txn);
-        let end = from + shown.chars().count();
+        let end = start + shown.chars().count();
         let b = ed.buffers.get_mut(&buf).expect("exists");
         b.marks.set(p.mark, end, end);
         let total = b.text.len_chars();
-        let cursor = if keep_input { total } else { end };
-        if let Some(v) = ed.view_for_buffer(buf) {
-            if ed.views[&v].buffer == buf {
-                ed.views.get_mut(&v).unwrap().selection = Selection::point(cursor);
-            }
-        }
+        put_cursor(ed, buf, if keep_input { total } else { end });
         let p = self.procs.get_mut(&buf).expect("exists");
         if !text.trim().is_empty() && p.history.last().map(String::as_str) != Some(text) {
             p.history.push(text.to_string());
@@ -508,6 +605,7 @@ impl Procs {
         let (pty, newline) = if p.pty { (true, "\r") } else { (false, "\n") };
         if pty {
             p.echo.push_str(&shown);
+            p.echo_at = Instant::now();
         }
         let bytes: String = text.split('\n').map(|l| format!("{l}{newline}")).collect();
         self.write(buf, bytes.as_bytes())
@@ -535,15 +633,22 @@ impl Procs {
         let end = start + line.chars().count();
         let txn = Transaction::change(&b.text, [(start, len, Some(line))]);
         ed.apply_to_buffer(buf, txn);
-        if let Some(v) = ed.view_for_buffer(buf) {
-            ed.views.get_mut(&v).unwrap().selection = Selection::point(end);
-        }
+        put_cursor(ed, buf, end);
         Ok(())
     }
 
     /// Ctrl-c (`interrupt`) or Ctrl-d.
     pub fn control(&mut self, buf: BufferId, interrupt: bool) -> Result<(), String> {
         let p = self.procs.get_mut(&buf).ok_or("not a process buffer")?;
+        #[cfg(unix)]
+        if interrupt && !p.exited {
+            // straight to the foreground job, even while input is queued
+            if let Some(g) = foreground(p) {
+                // SAFETY: plain syscall to a process group.
+                unsafe { libc::kill(-g, libc::SIGINT) };
+                return Ok(());
+            }
+        }
         if p.pty {
             return self.write(buf, if interrupt { b"\x03" } else { b"\x04" });
         }
@@ -552,14 +657,14 @@ impl Procs {
                 "Ctrl-c needs a terminal (not on Windows yet): :process-kill stops it".into(),
             );
         }
-        p.writer = None; // end of input
+        p.input = None; // end of input
         Ok(())
     }
 
     pub fn kill(&mut self, buf: BufferId) -> Result<(), String> {
         let p = self.procs.get(&buf).ok_or("not a process buffer")?;
         if !p.exited {
-            crate::jobs::kill_tree(p.pid);
+            stop(p);
         }
         Ok(())
     }
@@ -577,7 +682,7 @@ impl Procs {
         for b in &closed {
             if let Some(p) = self.procs.remove(b) {
                 if !p.exited {
-                    crate::jobs::kill_tree(p.pid);
+                    stop(&p);
                 }
             }
         }
@@ -595,6 +700,9 @@ impl Procs {
                     };
                     let text = decode(&mut p.partial, &bytes);
                     let text = p.strip.feed(&text);
+                    if p.echo_at.elapsed() > ECHO_WAIT {
+                        p.echo.clear();
+                    }
                     let text = eat_echo(&mut p.echo, &text);
                     insert_output(ed, buf, p.mark, &text);
                 }
@@ -626,6 +734,19 @@ impl Procs {
         // more waiting: come back after the redraw
         (self.wake)();
         any
+    }
+}
+
+/// Puts the cursor at `pos` in the window showing `buf`: the focused one
+/// if it does.
+fn put_cursor(ed: &mut Editor, buf: BufferId, pos: usize) {
+    let v = if ed.view().buffer == buf {
+        Some(ed.focus)
+    } else {
+        ed.view_for_buffer(buf)
+    };
+    if let Some(v) = v {
+        ed.views.get_mut(&v).expect("view exists").selection = Selection::point(pos);
     }
 }
 
@@ -710,7 +831,7 @@ pub fn run(
 
 /// The command a key runs in a process buffer, before the keymap sees it.
 pub fn key_command(procs: &Procs, ed: &Editor, key: &Key) -> Option<&'static str> {
-    if !procs.is_process(ed.buffer().id) || !ed.pending_keys.is_empty() || ed.prompt.is_some() {
+    if !procs.is_running(ed.buffer().id) || !ed.pending_keys.is_empty() || ed.prompt.is_some() {
         return None;
     }
     let (ctrl, alt) = (key.mods.ctrl, key.mods.alt);

@@ -417,8 +417,34 @@ fn quit_asks_once_with_live_processes() {
     assert!(!ed.should_quit);
     let msg = ed.last_message().unwrap().text.clone();
     assert!(msg.contains("1 process running"), "{msg}");
+    // another program started since the warning: warn again
+    let id2 = ed.new_buffer(orbit_core::Rope::new(), None);
+    ed.buffers.get_mut(&id2).unwrap().live = true;
+    feed(&mut ed, ":q<ret>");
+    assert!(!ed.should_quit);
+    assert!(ed
+        .last_message()
+        .unwrap()
+        .text
+        .contains("2 processes running"));
     feed(&mut ed, ":q<ret>");
     assert!(ed.should_quit, "the second :q quits");
+}
+
+#[test]
+fn process_buffers_keep_no_undo_history() {
+    let mut ed = editor("#[a|]#");
+    let id = ed.new_buffer(orbit_core::Rope::new(), None);
+    ed.show_buffer(id);
+    ed.buffers.get_mut(&id).unwrap().kind = Some("process".into());
+    feed(&mut ed, "ihello<esc>");
+    let t = ed.text().clone();
+    ed.apply_to_buffer(
+        id,
+        orbit_core::Transaction::change(&t, [(5, 5, Some(" out".into()))]),
+    );
+    feed(&mut ed, "u");
+    assert_eq!(ed.text().to_string(), "hello out");
 }
 
 #[test]
