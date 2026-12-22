@@ -528,6 +528,34 @@ orbit.ai.providers.claude.key_cmd = "security find-generic-password -w -s anthro
 Providers speak either Anthropic's format or the OpenAI-compatible one,
 which covers OpenAI, Ollama, LM Studio, OpenRouter and llama.cpp.
 
+## 12c. Agents
+
+Coding agents that speak ACP (the Agent Client Protocol) run in a
+markdown buffer.
+- **Start:** `<space>c` opens the agent for this folder (Claude by default).
+  `:agent gemini` starts another.
+- **Talk:** type after `## you` at the bottom; `Enter` sends. Replies stream
+  in above. `Ctrl-C` stops the current turn.
+- **Tool calls** show as one line each with their status. Their output is
+  folded under it (`za` opens it). The agent's plan shows as a checklist.
+- **Permissions** are asked in the prompt line: `a` allow once, `A` always,
+  `r` reject, `R` reject always. Press `Esc` to leave one for later, then
+  answer it with `:agent-answer`.
+- **Files:** the agent reads your buffers, unsaved edits included. Its
+  writes go into the open buffer (one undo step) and are saved. If you have
+  unsaved edits there, Orbit asks first.
+- **Orbit's MCP server:** agents get it, so they can see your selections
+  and diagnostics and run Orbit commands. Turn it off with
+  `orbit.agents.mcp = false`.
+
+Orbit never installs agents. `orbit --health` lists them with install
+commands:
+- Claude: `npm install -g @zed-industries/claude-agent-acp` (uses your
+  Claude Code login)
+- Gemini: `npm install -g @google/gemini-cli`
+
+Add any other ACP agent with `orbit.agents.NAME = { cmd = { "prog", "--acp" } }`.
+
 ## 13. Scripting from outside: `orbit ctl`
 
 Each running Orbit listens on a private local socket and sets

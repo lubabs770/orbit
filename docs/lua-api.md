@@ -207,6 +207,19 @@ Commands: `ai.edit` (`<space>i`, `:ai <instruction>`), `ai.ask` (`<space>I`,
 `:ai-ask`), `ai.log` (`:ai-log`), `ai.ghost` (`Alt-\` in insert mode). Theme
 scope for ghost text: `ui.virtual.ghost` (falls back to `comment`).
 
+## Agents
+```lua
+orbit.agents = {
+  default = "claude",   -- what <space>c starts
+  mcp = true,           -- give agents `orbit mcp`
+  claude = { cmd = { "claude-agent-acp" }, install = "npm install -g @zed-industries/claude-agent-acp" },
+  gemini = { cmd = { "gemini", "--experimental-acp" }, install = "..." },
+}
+```
+Commands: `agent.open` (`<space>c`), `agent.start NAME` (`:agent NAME`),
+`agent.send` (Enter in the buffer), `agent.cancel` (Ctrl-C),
+`agent.answer` (`:agent-answer`).
+
 ## Runbooks and folds
 ```lua
 orbit.runbook.fold_over = 10               -- fold output longer than this
