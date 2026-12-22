@@ -1137,6 +1137,8 @@ impl Editor {
             "ai" => return Ok(whole_rest("ai.edit")),
             "ai-ask" => return Ok(whole_rest("ai.ask")),
             "ai-log" => "ai.log",
+            "agent" => return Ok(whole_rest("agent.start")),
+            "agent-answer" => "agent.answer",
             "earlier" | "ea" => "history.earlier",
             "later" | "lat" => "history.later",
             "recover" => "recover",

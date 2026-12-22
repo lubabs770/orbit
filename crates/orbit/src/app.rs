@@ -39,6 +39,7 @@ pub struct App {
     pub git: Rc<RefCell<crate::git::Git>>,
     pub procs: Rc<RefCell<crate::process::Procs>>,
     pub adapters: Rc<RefCell<crate::adapter::Adapters>>,
+    pub agents: Rc<RefCell<crate::agent::Agents>>,
     /// When to ask for ghost text, after typing stops (`orbit.ai.ghost`).
     ghost_due: std::cell::Cell<Option<std::time::Instant>>,
 }
@@ -107,6 +108,7 @@ impl App {
             .chain(crate::git::COMMANDS)
             .chain(crate::process::COMMANDS)
             .chain(crate::adapter::COMMANDS)
+            .chain(crate::agent::COMMANDS)
         {
             ed.commands
                 .define(name, desc, Handler::Host(name.to_string()));
@@ -140,12 +142,14 @@ impl App {
             orbit.set("ai_pending", f).map_err(|e| e.to_string())?;
         }
         let adapters = Rc::new(RefCell::new(crate::adapter::Adapters::default()));
+        let agents = Rc::new(RefCell::new(crate::agent::Agents::default()));
         crate::adapter::lua_api(&rt, &adapters).map_err(|e| e.to_string())?;
         {
             let (host, shell, lsp, git) = (host.clone(), shell.clone(), lsp.clone(), git.clone());
-            let (procs, adapters) = (procs.clone(), adapters.clone());
+            let (procs, adapters, agents) = (procs.clone(), adapters.clone(), agents.clone());
             rt.set_host(Rc::new(move |rt, name, args| {
                 crate::shell::run(rt, &shell, name, args)
+                    .or_else(|| crate::agent::run(rt, &agents, name, args))
                     .or_else(|| crate::adapter::run(rt, &adapters, name, args))
                     .or_else(|| crate::process::run(rt, &procs, name, args))
                     .or_else(|| crate::git::run(rt, &git, name))
@@ -170,6 +174,7 @@ impl App {
             git,
             procs,
             adapters,
+            agents,
             ghost_due: Default::default(),
         };
         let theme = app.rt.editor.borrow().options.theme.clone();
@@ -218,7 +223,10 @@ impl App {
             return;
         }
         let proc_cmd =
-            crate::process::key_command(&self.procs.borrow(), &self.rt.editor.borrow(), &key);
+            crate::process::key_command(&self.procs.borrow(), &self.rt.editor.borrow(), &key)
+                .or_else(|| {
+                    crate::agent::key_command(&self.agents.borrow(), &self.rt.editor.borrow(), &key)
+                });
         if crate::adapter::key(&self.rt, &self.adapters, &key) {
             return;
         }
@@ -372,7 +380,14 @@ impl App {
         if p {
             self.rt.fire_events();
         }
-        let a = self.poll_jobs() || p;
+        let g = self
+            .agents
+            .borrow_mut()
+            .poll(&mut self.rt.editor.borrow_mut());
+        if g {
+            self.rt.fire_events();
+        }
+        let a = self.poll_jobs() || p || g;
         let b = self.poll_lsp();
         self.git.borrow_mut().sync(&self.rt);
         let c = self.git.borrow_mut().poll(&self.rt);

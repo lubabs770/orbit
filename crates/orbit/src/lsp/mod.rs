@@ -7,8 +7,9 @@ mod features;
 pub mod transport;
 
 pub use features::{
-    accept_completion, apply_handled, close_completion, health, jump_to_path, move_completion,
-    parse_lint, refilter, request_completion, run, run_action, trigger_chars, COMMANDS,
+    accept_completion, apply_handled, close_completion, health, jump_to_path, line_diff,
+    move_completion, parse_lint, refilter, request_completion, run, run_action, trigger_chars,
+    COMMANDS,
 };
 
 use std::collections::{HashMap, HashSet};
