@@ -42,7 +42,13 @@ Guide: docs/user-guide.md. Example plugins: examples/.
      save, `orbit --health`), stacked on #1: merge #1 first, then retarget
      #2 to main. 11 tests against a fake server, smoke-tested on real
      clangd, opus review applied (9 fixes).
-   - M3b (auto-pairs, surround on `m`, git) and M3c (MCP): in progress.
+   - **M3b: PR #3** (auto-pairs, surround on `m`, git markers/blame),
+     stacked on #2. Tests on a real temp repo; opus review applied.
+   - **M3c: PR #4** (`orbit mcp`, everything allowed by default,
+     `--no-shell` optional and documented as not a sandbox), stacked on
+     #3. Opus review applied.
+   - Merge order: #1 → #2 → #3 → #4, retargeting each to main after the
+     one before it is merged. Nothing merged by me; no tag.
 4. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
    release with Linux, macOS and Windows archives. Packaging steps
    (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
