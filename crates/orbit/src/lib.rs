@@ -5,10 +5,12 @@ pub mod app;
 pub mod cli;
 pub mod clipboard;
 pub mod ctl;
+pub mod jobs;
 pub mod picker;
 pub mod recovery;
 pub mod rpc;
 pub mod run;
+pub mod shell;
 
 use std::path::Path;
 

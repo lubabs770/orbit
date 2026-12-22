@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, m2-prototype]
   pull_request:
 jobs:
   test:

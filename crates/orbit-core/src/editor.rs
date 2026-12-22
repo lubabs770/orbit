@@ -52,6 +52,61 @@ pub struct Buffer {
     pub history: History,
     pub modified: bool,
     pub syntax: Option<crate::syntax::Syntax>,
+    /// Tracked ranges (char offsets) that move through every edit.
+    pub marks: Marks,
+    /// Working folder for shell commands run from this buffer.
+    pub cwd: Option<PathBuf>,
+}
+
+/// Ranges that follow the text as it changes, like selections do. Text
+/// inserted exactly at either edge stays outside the range (an empty
+/// range stays before it); whoever grows a range (a streaming job) moves
+/// its end explicitly.
+#[derive(Debug, Clone, Default)]
+pub struct Marks {
+    next: u64,
+    ranges: std::collections::BTreeMap<u64, (usize, usize)>,
+}
+
+impl Marks {
+    pub fn add(&mut self, start: usize, end: usize) -> u64 {
+        self.next += 1;
+        self.ranges.insert(self.next, (start, end));
+        self.next
+    }
+
+    pub fn get(&self, id: u64) -> Option<(usize, usize)> {
+        self.ranges.get(&id).copied()
+    }
+
+    pub fn set(&mut self, id: u64, start: usize, end: usize) {
+        if let Some(r) = self.ranges.get_mut(&id) {
+            *r = (start, end);
+        }
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.ranges.remove(&id);
+    }
+
+    fn map(&mut self, cs: &crate::ChangeSet) {
+        use crate::Assoc;
+        for r in self.ranges.values_mut() {
+            // an empty mark is an insertion point: it stays before text
+            // inserted where it sits; a non-empty one excludes text inserted
+            // at either edge
+            let start = cs.map_pos(
+                r.0,
+                if r.0 == r.1 {
+                    Assoc::Before
+                } else {
+                    Assoc::After
+                },
+            );
+            let end = cs.map_pos(r.1, Assoc::Before).max(start);
+            *r = (start, end);
+        }
+    }
 }
 
 impl Buffer {
@@ -176,6 +231,14 @@ pub enum EditorEvent {
     BufferOpened { buffer: BufferId },
     #[serde(rename = "buffer.saved")]
     BufferSaved { buffer: BufferId },
+    /// A shell job ended; `code` is its exit status (-1 when killed or
+    /// it couldn't start).
+    #[serde(rename = "job.finished")]
+    JobFinished {
+        buffer: BufferId,
+        command: String,
+        code: i32,
+    },
 }
 
 impl EditorEvent {
@@ -185,6 +248,7 @@ impl EditorEvent {
             EditorEvent::ModeChanged { .. } => "mode.changed",
             EditorEvent::BufferOpened { .. } => "buffer.opened",
             EditorEvent::BufferSaved { .. } => "buffer.saved",
+            EditorEvent::JobFinished { .. } => "job.finished",
         }
     }
 }
@@ -231,7 +295,15 @@ pub struct Options {
     pub mouse: bool,
     pub tab_width: u8,
     pub scrolloff: u16,
+    /// Where `<A-!>` puts a command's output: `inline` (below the command),
+    /// `buffer` (a new buffer, focused), `buffer-background` (a new buffer,
+    /// focus stays) or `replace` (the command text is replaced).
+    pub shell_output: String,
+    /// Stream output as it arrives (`true`) or insert it once at the end.
+    pub shell_stream: bool,
 }
+
+pub const SHELL_OUTPUTS: [&str; 4] = ["inline", "buffer", "buffer-background", "replace"];
 
 impl Default for Options {
     fn default() -> Self {
@@ -250,6 +322,8 @@ impl Default for Options {
             mouse: true,
             tab_width: 4,
             scrolloff: 3,
+            shell_output: "inline".into(),
+            shell_stream: true,
         }
     }
 }
@@ -349,6 +423,8 @@ impl Editor {
                 history,
                 modified: false,
                 syntax,
+                marks: Marks::default(),
+                cwd: None,
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -489,6 +565,7 @@ impl Editor {
             let spans = txn.changes.edits(&buf.text);
             let inverse = txn.changes.invert(&buf.text);
             txn.changes.apply(&mut buf.text);
+            buf.marks.map(&txn.changes);
             if let Some(syn) = &mut buf.syntax {
                 syn.update(&buf.text, &spans);
             }
@@ -503,8 +580,8 @@ impl Editor {
                 self.buffers.get_mut(&buf_id).unwrap().history.record(
                     txn.changes,
                     inverse,
-                    before,
-                    after,
+                    Some(before),
+                    Some(after),
                 );
             }
             let buf = self.buffers.get_mut(&buf_id).unwrap();
@@ -515,6 +592,31 @@ impl Editor {
         } else if let Some(sel) = txn.selection {
             self.views.get_mut(&view).unwrap().selection = sel;
         }
+    }
+
+    /// Applies a transaction to `buffer` whether or not a window shows it
+    /// (output arriving for a buffer that was switched away from).
+    pub fn apply_to_buffer(&mut self, buffer: BufferId, txn: Transaction) {
+        if let Some(v) = self.view_for_buffer(buffer) {
+            return self.apply_to(v, txn);
+        }
+        let Some(buf) = self.buffers.get_mut(&buffer) else {
+            return;
+        };
+        if txn.changes.is_empty() {
+            return;
+        }
+        let spans = txn.changes.edits(&buf.text);
+        let inverse = txn.changes.invert(&buf.text);
+        txn.changes.apply(&mut buf.text);
+        buf.marks.map(&txn.changes);
+        if let Some(syn) = &mut buf.syntax {
+            syn.update(&buf.text, &spans);
+        }
+        // no window made this edit: undo keeps the cursor where it is
+        buf.history.record(txn.changes, inverse, None, None);
+        buf.modified = buf.history.is_modified();
+        self.events.push(EditorEvent::BufferChanged { buffer });
     }
 
     /// A view showing `buffer`: the focused one if it does, else the oldest.
@@ -870,6 +972,9 @@ impl Editor {
             "bc" | "bclose" | "buffer-close" => "buffer.close",
             "bn" | "bnext" => "buffer.next",
             "bp" | "bprev" => "buffer.prev",
+            "cd" => return Ok(whole_rest("shell.cd")),
+            "jobs" => "shell.jobs",
+            "pipe" => return Ok(whole_rest("shell.pipe")),
             "earlier" | "ea" => "history.earlier",
             "later" | "lat" => "history.later",
             "recover" => "recover",

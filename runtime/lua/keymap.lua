@@ -47,6 +47,9 @@ local normal = {
   ["<space>wo"] = "window.only",
   ["<space>F"] = "float.open_scratch", ["<space>q"] = "float.close",
   ["<space>y"] = "clipboard.yank",
+  -- M2: the shell merge (Sam's decision: ! prompts, Alt-! runs the line)
+  ["!"] = "shell.insert", ["<A-!>"] = "shell.run_line", ["|"] = "shell.pipe",
+  ["<space>!"] = "shell.to_buffer", ["<C-c>"] = "shell.cancel",
   ["<space>p"] = "clipboard.paste_after", ["<space>P"] = "clipboard.paste_before",
 }
 

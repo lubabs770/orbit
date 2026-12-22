@@ -34,6 +34,7 @@ pub struct Host {
 pub struct App {
     pub rt: Rc<Runtime>,
     pub host: Rc<RefCell<Host>>,
+    pub shell: Rc<RefCell<crate::shell::Shell>>,
 }
 
 const HOST_COMMANDS: &[(&str, &str)] = &[
@@ -93,7 +94,7 @@ pub fn default_runtime_dir() -> PathBuf {
 impl App {
     pub fn new(opts: AppOptions) -> Result<App, String> {
         let mut ed = Editor::new();
-        for (name, desc) in HOST_COMMANDS {
+        for (name, desc) in HOST_COMMANDS.iter().chain(crate::shell::COMMANDS) {
             ed.commands
                 .define(name, desc, Handler::Host(name.to_string()));
         }
@@ -109,10 +110,12 @@ impl App {
             theme_dirs,
             theme_before: None,
         }));
+        let shell = Rc::new(RefCell::new(crate::shell::Shell::default()));
         {
-            let host = host.clone();
+            let (host, shell) = (host.clone(), shell.clone());
             rt.set_host(Rc::new(move |rt, name, args| {
-                run_host(rt, &host, name, args)
+                crate::shell::run(rt, &shell, name, args)
+                    .unwrap_or_else(|| run_host(rt, &host, name, args))
             }));
         }
         // Errors in Lua are reported as messages; Orbit still starts.
@@ -124,7 +127,7 @@ impl App {
                 let _ = rt.exec_file(&init);
             }
         }
-        let app = App { rt, host };
+        let app = App { rt, host, shell };
         let theme = app.rt.editor.borrow().options.theme.clone();
         if let Err(e) = app.set_theme(&theme) {
             app.rt.editor.borrow_mut().error(e);

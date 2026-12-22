@@ -1,7 +1,32 @@
-# M2 proposal: the shell merge (decisions for Sam)
+# M2 spec: the shell merge
 
-Status: **proposal, nothing built.** Each section names the decision, the
-options, and a recommendation. Sam decides; then this becomes the M2 spec.
+Status: **decided** (see the decision log). Sections 1 to 9 below are the
+original proposal, kept for the reasoning; where the log differs, the log
+wins. Built on branch `m2-prototype`; user docs in
+[docs/user-guide.md](../../user-guide.md), section 10.
+
+## Decision log
+
+Sam decided all eight on **2026-12-21** (by SMS, relayed by the orchestrator).
+
+| # | Decision | Final |
+| --- | --- | --- |
+| 1 | What `!` does | **Swapped from the recommendation.** `!` prompts for a command and inserts its output (Helix-style). Running the line or selection as a command is `<A-!>`. |
+| 2 | Where output goes | Configurable: `orbit.option.set("shell_output", ...)` with `inline` (default; below the command, replaced on re-run), `buffer`, `buffer-background` or `replace`. `<space>!` always uses a new buffer. |
+| 3 | `\|` pipe | As recommended: Helix pipe-and-replace; a failing command changes nothing. Only stdout replaces the selection; stderr is shown as a message. |
+| 4 | Streaming | As recommended (stream line by line, one undo step per run, `<C-c>` cancels), plus `shell_stream = false` to collect the output and insert it once at the end. |
+| 5 | Pipes or a PTY | Pipes now (`TERM=dumb`, `NO_COLOR=1`, `CLICOLOR=0`); PTY with M4 process buffers. |
+| 6 | Shell and per-buffer sessions | One-shot `$SHELL -c` (`cmd /C` on Windows); each buffer keeps its own working folder (`:cd`, or a line `cd X` run with `<A-!>`). |
+| 7 | Parallel jobs | One process per selection, capped at the CPU count (the rest queue), partial failures reported and left unchanged. |
+| 8 | Runner | `<space>r` / `:run`: shebang, then `orbit.runner[ext]`; unsaved text runs from a temp file beside the file (system temp folder if that is read-only); `.lua` runs inside Orbit. |
+
+Added while building (no decision needed): a `job.finished` event for Lua
+hooks and socket subscribers; each job's process group is killed on
+`<C-c>`, on re-run and on quit; output over 8 MiB per job is cut off.
+
+Known limits: a run is one undo step only if nothing else edited that
+buffer while it ran; Windows runs the same code but its shell tests are
+Unix-only.
 
 M2 scope (from the roadmap): `!` (inline / new buffer / replace), `|` pipe,
 parallel jobs (one per cursor), the runner with runtime detection, running a
@@ -131,9 +156,9 @@ Running text as a command is the point, but two guards are cheap:
 
 ---
 
-## Summary of recommendations
+## Summary of the original recommendations (superseded by the log)
 
-1. `!` runs the selection/line as a command; `<A-!>` prompts.
+1. `!` runs the selection/line as a command; `<A-!>` prompts. *(Sam swapped these.)*
 2. Output inline under the command by default, replaced on re-run (tracked
    range, no markers in the text); option for new buffer / background / replace.
 3. `|` = Helix pipe-and-replace, safe on failure.

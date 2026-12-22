@@ -363,3 +363,41 @@ fn earlier_later_recover_undone_branch() {
         ed.messages.last()
     );
 }
+
+#[test]
+fn marks_follow_edits() {
+    let mut ed = editor("#[a|]#bc def");
+    let id = ed.buffer_mut().marks.add(4, 7); // "def"
+    feed(&mut ed, "iXY<esc>");
+    assert_eq!(
+        ed.buffer().marks.get(id),
+        Some((6, 9)),
+        "moved right by the insert"
+    );
+    let (s, e) = ed.buffer().marks.get(id).unwrap();
+    assert_eq!(ed.text().slice(s..e).to_string(), "def");
+    feed(&mut ed, "u");
+    assert_eq!(
+        ed.buffer().marks.get(id),
+        Some((4, 7)),
+        "undo maps marks back"
+    );
+    let point = ed.buffer_mut().marks.add(4, 4); // just before "def"
+    feed(&mut ed, "wwiZ<esc>");
+    assert_eq!(
+        ed.text().to_string(),
+        "abc Zdef",
+        "typed exactly at the mark"
+    );
+    assert_eq!(
+        ed.buffer().marks.get(point),
+        Some((4, 4)),
+        "an empty mark stays before text typed at it"
+    );
+    feed(&mut ed, "%d");
+    assert_eq!(
+        ed.buffer().marks.get(id),
+        Some((0, 0)),
+        "deleted text collapses the mark"
+    );
+}

@@ -26,8 +26,8 @@ struct Revision {
 struct Pending {
     forward: ChangeSet,
     inverse: ChangeSet,
-    before: Selection,
-    after: Selection,
+    before: Option<Selection>,
+    after: Option<Selection>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,16 +83,18 @@ impl History {
     }
 
     /// Records a change; inside an open group it is folded into one step.
+    /// `None` selections (an edit no window made) leave undo to map the
+    /// views' own selections instead of jumping.
     pub fn record(
         &mut self,
         forward: ChangeSet,
         inverse: ChangeSet,
-        before: Selection,
-        after: Selection,
+        before: Option<Selection>,
+        after: Option<Selection>,
     ) {
         if forward.is_empty() {
             if let Some(p) = &mut self.pending {
-                p.after = after;
+                p.after = after.or(p.after.take());
             }
             return;
         }
@@ -100,11 +102,11 @@ impl History {
             self.commit(
                 Transaction {
                     changes: forward,
-                    selection: Some(after),
+                    selection: after,
                 },
                 Transaction {
                     changes: inverse,
-                    selection: Some(before),
+                    selection: before,
                 },
             );
             return;
@@ -119,8 +121,8 @@ impl History {
             Some(p) => Pending {
                 forward: p.forward.compose(forward),
                 inverse: inverse.compose(p.inverse),
-                before: p.before,
-                after,
+                before: p.before.or(before),
+                after: after.or(p.after),
             },
         });
     }
@@ -141,11 +143,11 @@ impl History {
             self.commit(
                 Transaction {
                     changes: p.forward,
-                    selection: Some(p.after),
+                    selection: p.after,
                 },
                 Transaction {
                     changes: p.inverse,
-                    selection: Some(p.before),
+                    selection: p.before,
                 },
             );
         }
@@ -192,12 +194,72 @@ impl History {
         Some(self.revisions[child].forward.clone())
     }
 
+    /// Id of the current revision (0 = as opened).
+    pub fn current_revision(&self) -> usize {
+        self.current
+    }
+
+    /// Number of revisions ever made, plus the root.
+    pub fn revision_count(&self) -> usize {
+        self.revisions.len()
+    }
+
     pub fn can_undo(&self) -> bool {
         self.current > 0 || self.pending.is_some()
     }
 
     pub fn can_redo(&self) -> bool {
         self.revisions[self.current].last_child.is_some()
+    }
+
+    /// Merges the newest `n` revisions into one undo step, if they are a
+    /// plain chain ending at the current revision (nothing else happened
+    /// in between). Used for a streamed command: many chunks, one undo.
+    /// True while an undo group (insert mode, a running command) is open.
+    pub fn in_group(&self) -> bool {
+        self.depth > 0 || self.pending.is_some()
+    }
+
+    pub fn squash_last(&mut self, n: usize) -> bool {
+        // an open group (insert mode) holds someone else's changes: the
+        // newest revisions may not be what the caller counted
+        if self.depth > 0 || self.pending.is_some() {
+            return false;
+        }
+        let len = self.revisions.len();
+        if n < 2 || n >= len || self.current != len - 1 {
+            return n == 1 && self.current == len - 1;
+        }
+        let first = len - n;
+        if (first + 1..len).any(|r| self.revisions[r].parent != r - 1) {
+            return false;
+        }
+        let base = self.revisions[first].parent;
+        let tail = self.revisions.split_off(first);
+        let mut forward = tail[0].forward.clone();
+        let mut inverse = tail[0].inverse.clone();
+        for r in &tail[1..] {
+            forward = Transaction {
+                changes: forward.changes.compose(r.forward.changes.clone()),
+                selection: r.forward.selection.clone().or(forward.selection),
+            };
+            inverse = Transaction {
+                changes: r.inverse.changes.clone().compose(inverse.changes),
+                selection: inverse.selection.or(r.inverse.selection.clone()),
+            };
+        }
+        if self.saved >= first {
+            // the save was mid-stream: no revision matches it any more
+            self.saved = if self.saved == len - 1 {
+                first
+            } else {
+                usize::MAX
+            };
+        }
+        self.revisions[base].last_child = None;
+        self.current = base;
+        self.commit(forward, inverse);
+        true
     }
 
     /// Moves to revision `to`: undo up to the common ancestor, redo down.
@@ -275,7 +337,12 @@ mod saved_tests {
         let cs = ChangeSet::from_changes(text.len_chars(), [(at, at, Some("x".to_string()))]);
         let inv = cs.invert(text);
         cs.apply(text);
-        h.record(cs, inv, Selection::point(0), Selection::point(0));
+        h.record(
+            cs,
+            inv,
+            Some(Selection::point(0)),
+            Some(Selection::point(0)),
+        );
     }
 
     #[test]
@@ -376,7 +443,7 @@ mod tests {
             let fwd = ChangeSet::from_changes(doc.len_chars(), [(i, i, Some(ch.to_string()))]);
             let inv = fwd.invert(&doc);
             fwd.apply(&mut doc);
-            h.record(fwd, inv, before, Selection::point(i + 1));
+            h.record(fwd, inv, Some(before), Some(Selection::point(i + 1)));
         }
         h.end_group();
         assert_eq!(doc.to_string(), "xyzabc");
@@ -423,5 +490,31 @@ mod tests {
         assert_eq!(doc.to_string(), "abc");
         apply(&mut doc, h.later_by(Duration::from_secs(3600)));
         assert_eq!(doc.to_string(), "Xabc");
+    }
+
+    #[test]
+    fn squash_last_makes_one_undo_step() {
+        let mut doc = Rope::from_str("abc");
+        let mut h = History::default();
+        step(&mut doc, &mut h, 0, 0, "1");
+        step(&mut doc, &mut h, 4, 4, "x");
+        step(&mut doc, &mut h, 5, 5, "y");
+        step(&mut doc, &mut h, 6, 6, "z");
+        assert!(h.squash_last(3));
+        assert_eq!(doc.to_string(), "1abcxyz");
+        h.undo().unwrap().changes.apply(&mut doc);
+        assert_eq!(doc.to_string(), "1abc", "the three chunks undo together");
+        h.redo().unwrap().changes.apply(&mut doc);
+        assert_eq!(doc.to_string(), "1abcxyz");
+        h.undo().unwrap().changes.apply(&mut doc);
+        h.undo().unwrap().changes.apply(&mut doc);
+        assert_eq!(doc.to_string(), "abc");
+        // not a chain ending at current: refused
+        let mut h2 = History::default();
+        let mut d2 = Rope::from_str("ab");
+        step(&mut d2, &mut h2, 0, 0, "1");
+        step(&mut d2, &mut h2, 0, 0, "2");
+        h2.undo().unwrap().changes.apply(&mut d2);
+        assert!(!h2.squash_last(2));
     }
 }
