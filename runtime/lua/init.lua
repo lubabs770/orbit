@@ -3,3 +3,4 @@
 require("keymap")
 require("statusline")
 require("whichkey")
+require("runner")

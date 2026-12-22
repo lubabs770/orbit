@@ -46,6 +46,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("shell.cancel", "cancel this buffer's shell jobs"),
     ("shell.jobs", "list running shell jobs"),
     ("shell.cd", "show or set this buffer's working folder"),
+    (
+        "shell.run_command",
+        "run COMMAND [TEMPFILE] [N] into this buffer's *run* buffer",
+    ),
 ];
 
 enum Target {
@@ -57,6 +61,8 @@ enum Target {
         /// Revisions made by this job's chunks, to squash at the end.
         revs: Vec<usize>,
         ends_with_newline: bool,
+        /// Deleted when the job ends (the runner's temporary file).
+        cleanup: Option<PathBuf>,
     },
     /// Output collected; applied with the rest of its batch at the end.
     Collect { batch: u64, slot: usize },
@@ -82,6 +88,8 @@ pub struct Shell {
     next_batch: u64,
     /// `!` outputs: (buffer, command-line mark, output mark, running job).
     outputs: Vec<(BufferId, u64, u64, Option<JobId>)>,
+    /// Source buffer -> its `*run*` output buffer.
+    run_buffers: HashMap<BufferId, BufferId>,
 }
 
 /// The folder a buffer's commands run in: its own `cwd`, else its file's
@@ -203,8 +211,66 @@ pub fn run(
                 Err(e) => Err(e),
             }
         }
+        "shell.run_command" => run_command(rt, shell, args),
         _ => return None,
     })
+}
+
+/// The runner's back end: streams `args[0]` into the source buffer's
+/// `*run*` buffer (cleared when a new run starts, i.e. for chunk "1"),
+/// shown in a split, and deletes `args[1]` afterwards.
+fn run_command(
+    rt: &Runtime,
+    shell: &std::cell::RefCell<Shell>,
+    args: &orbit_core::Args,
+) -> Result<(), String> {
+    let cmd = args
+        .first()
+        .filter(|c| !c.trim().is_empty())
+        .ok_or("usage: shell.run_command COMMAND [TEMPFILE] [N]")?
+        .clone();
+    let cleanup = args.get(1).filter(|p| !p.is_empty()).map(PathBuf::from);
+    let first_chunk = args.get(2).is_none_or(|n| n == "1");
+    let mut ed = rt.editor.borrow_mut();
+    let src = ed.buffer().id;
+    let cwd = buffer_cwd(&ed, src);
+    let existing = shell
+        .borrow()
+        .run_buffers
+        .get(&src)
+        .copied()
+        .filter(|b| ed.buffers.contains_key(b));
+    let out = match existing {
+        Some(b) => b,
+        None => {
+            let b = ed.new_buffer(orbit_core::Rope::new(), Some(PathBuf::from("*run*")));
+            shell.borrow_mut().run_buffers.insert(src, b);
+            b
+        }
+    };
+    if ed.view_for_buffer(out).is_none() {
+        // show it beside the source, but keep editing (and re-running) there
+        let back = ed.focus;
+        ed.run_native("window.split_v", &vec![])?;
+        ed.show_buffer(out);
+        ed.focus = back;
+    }
+    if first_chunk {
+        let doc = ed.buffers[&out].text.clone();
+        if doc.len_chars() > 0 {
+            if let Some(v) = ed.view_for_buffer(out) {
+                ed.apply_to(v, Transaction::change(&doc, [(0, doc.len_chars(), None)]));
+            }
+        }
+    }
+    let end = ed.buffers[&out].text.len_chars();
+    let mark = ed.buffers.get_mut(&out).unwrap().marks.add(end, end);
+    drop(ed);
+    let id = start_stream(shell, out, mark, cmd, cwd);
+    if let Some((_, Target::Stream { cleanup: c, .. })) = shell.borrow_mut().targets.get_mut(&id) {
+        *c = cleanup;
+    }
+    Ok(())
 }
 
 /// `!` / `<space>!`: each selection (or its line, for a cursor) is a
@@ -346,6 +412,7 @@ fn start_stream(
                 command,
                 revs: Vec::new(),
                 ends_with_newline: true,
+                cleanup: None,
             },
         ),
     );
@@ -516,7 +583,11 @@ impl App {
                 command,
                 mut revs,
                 ends_with_newline,
+                cleanup,
             } => {
+                if let Some(p) = cleanup {
+                    let _ = std::fs::remove_file(p);
+                }
                 if !ends_with_newline && !revs.is_empty() {
                     if let Some(r) = self.append_to_mark(buf, mark, "\n") {
                         revs.push(r);
@@ -524,12 +595,19 @@ impl App {
                 }
                 {
                     let mut ed = self.rt.editor.borrow_mut();
+                    let is_output_buffer =
+                        self.shell.borrow().run_buffers.values().any(|b| *b == buf);
                     if let Some(b) = ed.buffers.get_mut(&buf) {
                         // one undo step, only if the chunks are the newest revisions
                         let n = revs.len();
                         let count = b.history.revision_count();
                         if n > 1 && revs.iter().copied().eq(count - n..count) {
                             b.history.squash_last(n);
+                        }
+                        if is_output_buffer {
+                            // output buffers never hold work to lose: :q won't nag
+                            b.history.mark_saved();
+                            b.modified = false;
                         }
                     }
                     match &result {

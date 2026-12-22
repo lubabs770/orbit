@@ -152,3 +152,71 @@ fn parallel_runs_one_process_per_selection() {
     wait(&app);
     assert_eq!(text(&app), "echo 1\n1\necho 2\n2\necho 3\n3\n");
 }
+
+fn open_file(app: &App, name: &str, body: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("orbit-run-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join(name);
+    std::fs::write(&f, body).unwrap();
+    app.open_files(std::slice::from_ref(&f));
+    f
+}
+
+fn buffer_named(app: &App, name: &str) -> Option<String> {
+    let ed = app.rt.editor.borrow();
+    ed.buffers
+        .values()
+        .find(|b| b.name() == name)
+        .map(|b| b.text.to_string())
+}
+
+#[test]
+fn runner_uses_shebang_runs_unsaved_text_and_cleans_up() {
+    let app = app("");
+    let f = open_file(&app, "s.sh", "#!/bin/sh\necho from-disk\n");
+    // edit without saving: the runner runs the buffer, not the file
+    feed(&app, "jxcecho unsaved; echo $0 | grep -c orbit-run<esc>");
+    feed(&app, "<space>r");
+    wait(&app);
+    assert_eq!(buffer_named(&app, "*run*").as_deref(), Some("unsaved\n1\n"));
+    let leftovers: Vec<_> = std::fs::read_dir(f.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".orbit-run"))
+        .collect();
+    assert!(leftovers.is_empty(), "temp file removed");
+    assert!(
+        !app.rt
+            .editor
+            .borrow()
+            .buffers
+            .values()
+            .find(|b| b.name() == "*run*")
+            .unwrap()
+            .modified,
+        "output buffer never nags on :q"
+    );
+    // a second run replaces the output
+    feed(&app, "<space>r");
+    wait(&app);
+    assert_eq!(buffer_named(&app, "*run*").as_deref(), Some("unsaved\n1\n"));
+    let _ = std::fs::remove_dir_all(f.parent().unwrap());
+}
+
+#[test]
+fn runner_runs_each_selection_and_lua_in_process() {
+    let sh = app("");
+    let f = open_file(&sh, "t.sh", "echo one\necho two\n");
+    feed(&sh, "%<A-s>");
+    feed(&sh, "<space>r");
+    wait(&sh);
+    let out = buffer_named(&sh, "*run*").unwrap();
+    assert_eq!(out, "one\ntwo\n", "one run per selection, in order");
+    let _ = std::fs::remove_dir_all(f.parent().unwrap());
+
+    let lua = app("");
+    let f = open_file(&lua, "x.lua", "return 6 * 7\n");
+    feed(&lua, "<space>r");
+    assert_eq!(message(&lua), "=> 42");
+    let _ = std::fs::remove_dir_all(f.parent().unwrap());
+}
