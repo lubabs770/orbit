@@ -205,7 +205,7 @@ There is no plugin manager. A plugin is a Lua file in
 keymap, statusline and which-key are Lua in `runtime/lua/`: read them, copy
 them, override them.
 
-Two examples ship in [`examples/`](../examples), each tested in CI (the
+Two examples ship in [`examples/`](https://github.com/lubabs770/orbit/tree/main/examples), each tested in CI (the
 built-in surround, `runtime/lua/surround.lua`, is a third worth reading):
 
 - `trim-whitespace.lua`: `:trim` strips trailing whitespace in one undo
