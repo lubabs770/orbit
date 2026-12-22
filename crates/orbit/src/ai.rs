@@ -108,7 +108,17 @@ fn content(r: &Request) -> (Vec<(String, bool)>, &'static str) {
 }
 
 /// The JSON body for `p`'s wire format.
+/// Ghost text is a few lines at most: replies are capped here, whatever
+/// the provider's `max_tokens` (which is for edits and answers).
+const GHOST_TOKENS: u32 = 128;
+
 pub fn body(p: &Provider, r: &Request) -> Value {
+    let ghost = matches!(r.task, Task::Ghost { .. });
+    let max_tokens = if ghost {
+        p.max_tokens.min(GHOST_TOKENS)
+    } else {
+        p.max_tokens
+    };
     if let ("ollama", Task::Ghost { prefix, suffix }) = (p.format.as_str(), &r.task) {
         // Ollama's own fill-in-the-middle: the model's template does it
         return json!({
@@ -116,20 +126,25 @@ pub fn body(p: &Provider, r: &Request) -> Value {
             "prompt": prefix,
             "suffix": suffix,
             "stream": false,
-            "options": {"num_predict": p.max_tokens, "temperature": 0},
+            "options": {"num_predict": max_tokens, "temperature": 0},
         });
     }
     let (blocks, system) = content(r);
     if p.format != "anthropic" {
         let text: Vec<String> = blocks.into_iter().map(|(t, _)| t).collect();
-        return json!({
+        let mut b = json!({
             "model": p.model,
-            "max_tokens": p.max_tokens,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": text.join("\n\n")},
             ],
         });
+        // only ghost text is capped: OpenAI's own field (max_tokens is
+        // refused by its reasoning models)
+        if ghost {
+            b["max_completion_tokens"] = json!(max_tokens);
+        }
+        return b;
     }
     let content: Vec<Value> = blocks
         .into_iter()
@@ -143,7 +158,7 @@ pub fn body(p: &Provider, r: &Request) -> Value {
         .collect();
     let mut b = json!({
         "model": p.model,
-        "max_tokens": p.max_tokens,
+        "max_tokens": max_tokens,
         "system": system,
         "messages": [{"role": "user", "content": content}],
     });
@@ -578,6 +593,35 @@ mod tests {
         assert!(c.contains("url = \"http://h/v1/chat/completions\""));
         assert!(c.contains("authorization: Bearer k"));
         assert!(!curl_config(&o, &Auth::None, &json!({})).contains("authorization"));
+    }
+
+    #[test]
+    fn only_ghost_text_is_token_capped() {
+        let mut p = Provider {
+            format: "openai".into(),
+            ..anthropic()
+        };
+        let edit = Request {
+            instruction: "x",
+            path: "a.rs",
+            language: "rust",
+            task: Task::Rewrite { selection: "foo" },
+        };
+        let b = body(&p, &edit);
+        assert!(b.get("max_tokens").is_none() && b.get("max_completion_tokens").is_none());
+        let g = Request {
+            instruction: "",
+            path: "a.rs",
+            language: "rust",
+            task: Task::Ghost {
+                prefix: "a",
+                suffix: "b",
+            },
+        };
+        assert_eq!(body(&p, &g)["max_completion_tokens"], 128);
+        p.format = "anthropic".into();
+        assert_eq!(body(&p, &edit)["max_tokens"], 16000);
+        assert_eq!(body(&p, &g)["max_tokens"], 128);
     }
 
     #[test]

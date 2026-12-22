@@ -516,7 +516,7 @@ line. `Tab` takes one; any other key carries on as normal.
 - `Alt-\` asks once, even when it's off.
 - It uses Claude Haiku (fast and cheap). A local Ollama code model works
   too and sends nothing off your machine: `orbit.ai.use.ghost = "ollama"`.
-- Only at the end of a line for now.
+- Only at the end of a line, or before closing brackets and quotes.
 
 **Other models.** In your `init.lua`:
 ```lua

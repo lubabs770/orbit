@@ -94,7 +94,7 @@ const ANTHROPIC: &str = r#"{"content":[{"type":"text","text":"\n    a + 1"}],"st
 fn claude(port: u16) -> String {
     format!(
         r#"{{ format = "anthropic", url = "http://127.0.0.1:{port}/v1/messages", model = "m",
-             key_cmd = "echo sk-t", thinking = "disabled", max_tokens = 128 }}"#
+             key_cmd = "echo sk-t", thinking = "disabled" }}"#
     )
 }
 
@@ -119,7 +119,10 @@ fn alt_backslash_suggests_and_tab_takes_it() {
         body.contains("<CURSOR>") && body.contains(r#""thinking":{"type":"disabled"}"#),
         "{body}"
     );
-    assert!(body.contains(r#""max_tokens":128"#));
+    assert!(
+        body.contains(r#""max_tokens":128"#),
+        "ghost replies are capped"
+    );
 }
 
 #[test]
@@ -184,4 +187,71 @@ fn mid_line_is_refused_when_asked() {
             .unwrap_or_default();
     assert!(m.contains("end of a line"), "{m}");
     assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn esc_drops_a_suggestion_for_good() {
+    let (port, _) = stub(ANTHROPIC);
+    let a = app(&claude(port));
+    feed(&a, "A<A-\\>");
+    settle(&a);
+    assert!(ghost(&a).is_some());
+    feed(&a, "<esc>A");
+    assert_eq!(
+        ghost(&a),
+        None,
+        "doesn't come back on re-entering insert mode"
+    );
+    feed(&a, "<tab>");
+    assert!(!text(&a).contains("a + 1"));
+}
+
+#[test]
+fn a_reply_after_leaving_insert_mode_is_dropped() {
+    let (port, _) = stub(ANTHROPIC);
+    let a = app(&claude(port));
+    feed(&a, "A<A-\\>");
+    a.rt.editor.borrow_mut().set_mode(orbit_core::Mode::Normal);
+    settle(&a);
+    feed(&a, "A");
+    assert_eq!(ghost(&a), None);
+}
+
+#[test]
+fn before_auto_paired_closers_still_counts_as_the_end() {
+    let (port, seen) = stub(ANTHROPIC);
+    let a = app(&claude(port));
+    feed(&a, "o<esc>Sfoo()<left><A-\\>");
+    settle(&a);
+    assert_eq!(seen.lock().unwrap().len(), 1, "sent");
+    assert!(ghost(&a).is_some());
+}
+
+#[test]
+fn timer_errors_stay_out_of_the_message_line() {
+    // nothing listens on this port
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let a = app(&claude(port));
+    a.rt.exec("orbit.ai.ghost = true", "=t").unwrap();
+    feed(&a, "Ay");
+    a.tick(Instant::now() + Duration::from_secs(1));
+    settle(&a);
+    let m =
+        a.rt.editor
+            .borrow()
+            .last_message()
+            .map(|m| m.text.clone())
+            .unwrap_or_default();
+    assert!(!m.contains("curl"), "{m}");
+    let ed = a.rt.editor.borrow();
+    let log = ed
+        .buffers
+        .values()
+        .find(|b| b.title.as_deref() == Some("*ai-log*"))
+        .unwrap();
+    assert!(log.text.to_string().contains("ghost failed"));
 }

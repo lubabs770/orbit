@@ -28,13 +28,13 @@ orbit.ai = {
     -- ghost text: small and fast; thinking off (Haiku allows it at low effort)
     haiku = {
       format = "anthropic", url = anthropic, model = "claude-haiku-5-5",
-      effort = "low", thinking = "disabled", max_tokens = 128, key_env = "ANTHROPIC_API_KEY",
+      effort = "low", thinking = "disabled", key_env = "ANTHROPIC_API_KEY",
     },
     -- OpenAI-compatible: set a model to use these
     openai = { format = "openai", url = "https://api.openai.com/v1", key_env = "OPENAI_API_KEY" },
     -- Ollama: ghost text uses its native fill-in-the-middle (pick a code
     -- model with FIM, e.g. qwen2.5-coder); the rest its OpenAI-compatible API
-    ollama = { format = "ollama", url = "http://localhost:11434", max_tokens = 128 },
+    ollama = { format = "ollama", url = "http://localhost:11434" },
   },
   use = { edit = "claude", ask = "claude", ghost = "haiku" },
   -- a cursor-only action sends the whole file up to this many lines
