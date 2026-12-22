@@ -56,6 +56,10 @@ pub struct Buffer {
     pub marks: Marks,
     /// Working folder for shell commands run from this buffer.
     pub cwd: Option<PathBuf>,
+    /// Errors and warnings from language servers and linters.
+    pub diagnostics: Vec<crate::diagnostics::Diagnostic>,
+    /// Bumped on every change to `text` (language servers track it).
+    pub version: u64,
 }
 
 /// Ranges that follow the text as it changes, like selections do. Text
@@ -301,7 +305,17 @@ pub struct Options {
     pub shell_output: String,
     /// Stream output as it arrives (`true`) or insert it once at the end.
     pub shell_stream: bool,
+    /// How diagnostics show: `sign` (gutter only), `default` (sign and
+    /// underline, plus the message at the line end for errors) or `inline`
+    /// (every message at its line end).
+    pub diagnostics: String,
+    /// Run the formatter (external or language server) before each save.
+    pub format_on_save: bool,
+    /// Open the completion list while typing (else only on `<C-x>`).
+    pub completion_auto: bool,
 }
+
+pub const DIAGNOSTICS_MODES: [&str; 3] = ["sign", "default", "inline"];
 
 pub const SHELL_OUTPUTS: [&str; 4] = ["inline", "buffer", "buffer-background", "replace"];
 
@@ -324,6 +338,9 @@ impl Default for Options {
             scrolloff: 3,
             shell_output: "inline".into(),
             shell_stream: true,
+            diagnostics: "default".into(),
+            format_on_save: true,
+            completion_auto: true,
         }
     }
 }
@@ -342,6 +359,8 @@ pub struct Editor {
     /// A command waiting for the next typed character (`r`, `f`, `t`…).
     pub await_char: Option<String>,
     pub prompt: Option<Prompt>,
+    /// Completion list, hover or signature help at the cursor.
+    pub popup: Option<crate::diagnostics::Popup>,
     pub events: Vec<EditorEvent>,
     pub messages: Vec<Message>,
     pub options: Options,
@@ -379,6 +398,7 @@ impl Editor {
             await_char: None,
             prompt: None,
             events: Vec::new(),
+            popup: None,
             messages: Vec::new(),
             options: Options::default(),
             theme: crate::theme::Theme::terminal(None),
@@ -425,6 +445,8 @@ impl Editor {
                 syntax,
                 marks: Marks::default(),
                 cwd: None,
+                diagnostics: Vec::new(),
+                version: 0,
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -587,6 +609,7 @@ impl Editor {
             let buf = self.buffers.get_mut(&buf_id).unwrap();
             // modified exactly when away from the saved revision
             buf.modified = buf.history.is_modified();
+            buf.version += 1;
             self.events
                 .push(EditorEvent::BufferChanged { buffer: buf_id });
         } else if let Some(sel) = txn.selection {
@@ -616,6 +639,7 @@ impl Editor {
         // no window made this edit: undo keeps the cursor where it is
         buf.history.record(txn.changes, inverse, None, None);
         buf.modified = buf.history.is_modified();
+        buf.version += 1;
         self.events.push(EditorEvent::BufferChanged { buffer });
     }
 

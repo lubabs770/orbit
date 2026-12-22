@@ -474,6 +474,18 @@ fn set_option(e: &mut Editor, name: &str, v: Value) -> mlua::Result<()> {
             o.shell_output = x;
         }
         "shell_stream" => o.shell_stream = as_bool(&v)?,
+        "diagnostics" => {
+            let x = as_str(&v)?;
+            if !orbit_core::editor::DIAGNOSTICS_MODES.contains(&x.as_str()) {
+                return Err(err(format!(
+                    "diagnostics: unknown value {x:?} ({})",
+                    orbit_core::editor::DIAGNOSTICS_MODES.join(", ")
+                )));
+            }
+            o.diagnostics = x;
+        }
+        "format_on_save" => o.format_on_save = as_bool(&v)?,
+        "completion_auto" => o.completion_auto = as_bool(&v)?,
         other => return Err(err(format!("unknown option {other:?}"))),
     }
     Ok(())
@@ -509,6 +521,9 @@ fn get_option(lua: &Lua, e: &Editor, name: &str) -> mlua::Result<Value> {
         "scrolloff" => Value::Integer(o.scrolloff as i64),
         "shell_output" => s(&o.shell_output)?,
         "shell_stream" => Value::Boolean(o.shell_stream),
+        "diagnostics" => s(&o.diagnostics)?,
+        "format_on_save" => Value::Boolean(o.format_on_save),
+        "completion_auto" => Value::Boolean(o.completion_auto),
         other => return Err(err(format!("unknown option {other:?}"))),
     })
 }

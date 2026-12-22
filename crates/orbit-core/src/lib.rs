@@ -2,6 +2,7 @@
 //! Knows nothing about terminals or Lua.
 
 pub mod commands;
+pub mod diagnostics;
 pub mod editor;
 pub mod graphemes;
 pub mod history;
