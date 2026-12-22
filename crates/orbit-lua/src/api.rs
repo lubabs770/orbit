@@ -447,6 +447,17 @@ fn set_option(e: &mut Editor, name: &str, v: Value) -> mlua::Result<()> {
         "mouse" => o.mouse = as_bool(&v)?,
         "tab_width" => o.tab_width = as_int(&v)?.clamp(1, 16) as u8,
         "scrolloff" => o.scrolloff = as_int(&v)?.clamp(0, 100) as u16,
+        "shell_output" => {
+            let x = as_str(&v)?;
+            if !orbit_core::editor::SHELL_OUTPUTS.contains(&x.as_str()) {
+                return Err(err(format!(
+                    "shell_output: unknown value {x:?} ({})",
+                    orbit_core::editor::SHELL_OUTPUTS.join(", ")
+                )));
+            }
+            o.shell_output = x;
+        }
+        "shell_stream" => o.shell_stream = as_bool(&v)?,
         other => return Err(err(format!("unknown option {other:?}"))),
     }
     Ok(())
@@ -480,6 +491,8 @@ fn get_option(lua: &Lua, e: &Editor, name: &str) -> mlua::Result<Value> {
         "mouse" => Value::Boolean(o.mouse),
         "tab_width" => Value::Integer(o.tab_width as i64),
         "scrolloff" => Value::Integer(o.scrolloff as i64),
+        "shell_output" => s(&o.shell_output)?,
+        "shell_stream" => Value::Boolean(o.shell_stream),
         other => return Err(err(format!("unknown option {other:?}"))),
     })
 }

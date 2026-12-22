@@ -49,10 +49,10 @@ fn message(app: &App) -> String {
 #[test]
 fn bang_streams_output_below_and_reruns_replace_it() {
     let app = app("printf 'a\\nb\\nc\\n'\nnext");
-    feed(&app, "!");
+    feed(&app, "<A-!>");
     wait(&app);
     assert_eq!(text(&app), "printf 'a\\nb\\nc\\n'\na\nb\nc\nnext");
-    feed(&app, "gg!");
+    feed(&app, "gg<A-!>");
     wait(&app);
     assert_eq!(
         text(&app),
@@ -70,7 +70,7 @@ fn bang_streams_output_below_and_reruns_replace_it() {
 #[test]
 fn bang_on_last_line_and_exit_status() {
     let app = app("echo hi; exit 4");
-    feed(&app, "!");
+    feed(&app, "<A-!>");
     wait(&app);
     assert_eq!(text(&app), "echo hi; exit 4\nhi\n");
     assert!(message(&app).contains("exited 4"), "{}", message(&app));
@@ -99,7 +99,7 @@ fn pipe_replaces_every_selection_and_failures_change_nothing() {
 fn alt_bang_inserts_output_at_each_cursor() {
     let app = app("a\nb");
     feed(&app, "C");
-    feed(&app, "<A-!>printf X<ret>");
+    feed(&app, "!printf X<ret>");
     wait(&app);
     assert_eq!(text(&app), "Xa\nXb");
 }
@@ -110,9 +110,9 @@ fn cd_sets_the_buffer_folder() {
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     let canon = dir.canonicalize().unwrap();
     let app = app(&format!("cd {}\nls", dir.display()));
-    feed(&app, "!");
+    feed(&app, "<A-!>");
     assert!(message(&app).starts_with("cwd:"), "{}", message(&app));
-    feed(&app, "j!");
+    feed(&app, "j<A-!>");
     wait(&app);
     assert!(text(&app).ends_with("ls\nsub\n"), "{}", text(&app));
     feed(&app, ":cd sub<ret>:cd<ret>");
@@ -132,7 +132,7 @@ fn space_bang_outputs_to_a_new_buffer() {
 #[test]
 fn ctrl_c_cancels_and_jobs_lists() {
     let app = app("sleep 30");
-    feed(&app, "!");
+    feed(&app, "<A-!>");
     feed(&app, ":jobs<ret>");
     assert!(message(&app).contains("sleep 30"), "{}", message(&app));
     feed(&app, "<C-c>");
@@ -148,7 +148,7 @@ fn ctrl_c_cancels_and_jobs_lists() {
 fn parallel_runs_one_process_per_selection() {
     let app = app("echo 1\necho 2\necho 3");
     feed(&app, "%<A-s>");
-    feed(&app, "!");
+    feed(&app, "<A-!>");
     wait(&app);
     assert_eq!(text(&app), "echo 1\n1\necho 2\n2\necho 3\n3\n");
 }
@@ -222,4 +222,82 @@ fn runner_runs_each_selection_and_lua_in_process() {
     feed(&lua, "<space>r");
     assert_eq!(message(&lua), "=> 42");
     let _ = std::fs::remove_dir_all(f.parent().unwrap());
+}
+
+fn set(app: &App, lua: &str) {
+    app.rt.exec(lua, "t").unwrap();
+}
+
+#[test]
+fn output_placement_option() {
+    let app = app("echo hi");
+    set(&app, "orbit.option.set('shell_output', 'replace')");
+    feed(&app, "<A-!>");
+    wait(&app);
+    assert_eq!(text(&app), "hi", "replace: the command becomes its output");
+
+    let app = self::app("echo bg");
+    set(&app, "orbit.option.set('shell_output', 'buffer-background')");
+    feed(&app, "<A-!>");
+    wait(&app);
+    assert_eq!(text(&app), "echo bg", "focus stays on the source");
+    let ed = app.rt.editor.borrow();
+    assert!(ed.buffers.values().any(|b| b.text == "bg\n"), "output went to a new buffer");
+    drop(ed);
+    assert!(app.rt.exec("orbit.option.set('shell_output', 'nowhere')", "t").is_err());
+}
+
+#[test]
+fn stream_off_inserts_once_at_the_end() {
+    let app = app("printf 'a\\nb\\n'\nz");
+    set(&app, "orbit.option.set('shell_stream', false)");
+    let before = app.rt.editor.borrow().buffer().history.revision_count();
+    feed(&app, "<A-!>");
+    wait(&app);
+    assert_eq!(text(&app), "printf 'a\\nb\\n'\na\nb\nz");
+    let after = app.rt.editor.borrow().buffer().history.revision_count();
+    assert_eq!(after, before + 1, "one edit, made at the end");
+}
+
+#[test]
+fn pipe_uses_stdout_only() {
+    let app = app("abc");
+    feed(&app, "%|echo warning >&2; tr a-z A-Z<ret>");
+    wait(&app);
+    assert_eq!(text(&app), "ABC", "stderr never lands in the buffer");
+    assert!(message(&app).contains("stderr: warning"), "{}", message(&app));
+}
+
+#[test]
+fn output_arrives_even_when_the_buffer_is_hidden() {
+    let app = app("sleep 0.2; echo later");
+    feed(&app, "<A-!>");
+    feed(&app, ":e /dev/null<ret>");
+    wait(&app);
+    let ed = app.rt.editor.borrow();
+    assert!(ed.buffers.values().any(|b| b.text == "sleep 0.2; echo later\nlater\n"), "output applied without a window");
+}
+
+#[test]
+fn rerun_after_editing_the_line_start_still_replaces() {
+    let app = app("echo x");
+    feed(&app, "<A-!>");
+    wait(&app);
+    feed(&app, "ggIcommand <esc>");
+    assert_eq!(text(&app), "command echo x\nx\n");
+    feed(&app, "<A-!>");
+    wait(&app);
+    assert_eq!(text(&app), "command echo x\nx\n", "same line, old output replaced");
+}
+
+#[test]
+fn a_flood_is_capped_and_the_editor_stays_usable() {
+    let app = app("yes");
+    feed(&app, "<A-!>");
+    wait(&app);
+    let t = text(&app);
+    assert!(t.len() < 9 << 20, "capped near 8 MiB, got {}", t.len());
+    assert!(t.ends_with("[output stopped at 8 MiB]\n"));
+    feed(&app, "ggiZ<esc>");
+    assert!(text(&app).starts_with("Zyes"));
 }

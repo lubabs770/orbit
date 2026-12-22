@@ -286,7 +286,15 @@ pub struct Options {
     pub mouse: bool,
     pub tab_width: u8,
     pub scrolloff: u16,
+    /// Where `<A-!>` puts a command's output: `inline` (below the command),
+    /// `buffer` (a new buffer, focused), `buffer-background` (a new buffer,
+    /// focus stays) or `replace` (the command text is replaced).
+    pub shell_output: String,
+    /// Stream output as it arrives (`true`) or insert it once at the end.
+    pub shell_stream: bool,
 }
+
+pub const SHELL_OUTPUTS: [&str; 4] = ["inline", "buffer", "buffer-background", "replace"];
 
 impl Default for Options {
     fn default() -> Self {
@@ -305,6 +313,8 @@ impl Default for Options {
             mouse: true,
             tab_width: 4,
             scrolloff: 3,
+            shell_output: "inline".into(),
+            shell_stream: true,
         }
     }
 }
@@ -573,6 +583,31 @@ impl Editor {
         } else if let Some(sel) = txn.selection {
             self.views.get_mut(&view).unwrap().selection = sel;
         }
+    }
+
+    /// Applies a transaction to `buffer` whether or not a window shows it
+    /// (output arriving for a buffer that was switched away from).
+    pub fn apply_to_buffer(&mut self, buffer: BufferId, txn: Transaction) {
+        if let Some(v) = self.view_for_buffer(buffer) {
+            return self.apply_to(v, txn);
+        }
+        let Some(buf) = self.buffers.get_mut(&buffer) else {
+            return;
+        };
+        if txn.changes.is_empty() {
+            return;
+        }
+        let spans = txn.changes.edits(&buf.text);
+        let inverse = txn.changes.invert(&buf.text);
+        txn.changes.apply(&mut buf.text);
+        buf.marks.map(&txn.changes);
+        if let Some(syn) = &mut buf.syntax {
+            syn.update(&buf.text, &spans);
+        }
+        let none = Selection::point(0);
+        buf.history.record(txn.changes, inverse, none.clone(), none);
+        buf.modified = buf.history.is_modified();
+        self.events.push(EditorEvent::BufferChanged { buffer });
     }
 
     /// A view showing `buffer`: the focused one if it does, else the oldest.
