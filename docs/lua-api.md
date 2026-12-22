@@ -177,9 +177,27 @@ Helpers adapters use:
 ```lua
 orbit.fs.list(dir)          -- { {name=, dir=true|false}, ... }, folders first
 orbit.fs.rename(from, to)   -- makes to's folder; refuses an existing to
-orbit.fs.trash(path)        -- system trash; returns a note if it had to delete instead
+orbit.fs.trash(path)        -- system trash; an error (nothing deleted) if it can't
 orbit.fs.mkdir(path)  orbit.fs.touch(path)  orbit.fs.is_dir(path)  orbit.fs.exists(path)
 orbit.exec({ "git", "status" }, { cwd = dir })  -- waits: {code=, stdout=, stderr=}
 ```
 Commands: `adapter.open`, `adapter.apply`, `adapter.refresh`,
 `adapter.confirm`, `files.parent`, `git.branches`.
+
+## Runbooks and folds
+```lua
+orbit.runbook.fold_over = 10               -- fold output longer than this
+orbit.runbook.aliases.python = "py"        -- fence language -> runner key
+orbit.runbook.sessions.py = {              -- how `session` blocks run
+  cmd = "...",                             -- the program (one per session)
+  send = function(code, done) ... end,     -- text that runs code, then prints done
+}
+orbit.process.capture(buf, sentinel, line, fold_over)
+  -- the process's next output, up to a line ending in sentinel, goes in
+  -- the current buffer before line (1-based)
+buf:fold(first, last, closed)  buf:folds()  -- 1-based lines
+```
+Commands: `runbook.run`, `runbook.run_all` (`:runbook-all`),
+`shell.stream_into`, `fold.create` (`zf`), `fold.toggle` (`za`),
+`fold.open`/`fold.close` (`zo`/`zc`), `fold.open_all`/`fold.close_all`
+(`zR`/`zM`).
