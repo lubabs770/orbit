@@ -57,7 +57,8 @@ const ASK_SYSTEM: &str = "You answer questions about code inside a text editor. 
 concrete; use markdown.";
 
 /// The user content: blocks of text, the first one cacheable (the whole
-/// file is the same for every cursor, so parallel requests share it).
+/// file is the same for every action on this file within the cache
+/// window; parallel requests sent together each write it, the next reads).
 fn content(r: &Request) -> (Vec<(String, bool)>, &'static str) {
     let head = format!("File: {} ({})", r.path, r.language);
     match &r.task {
@@ -152,7 +153,7 @@ fn quote(s: &str) -> String {
 }
 
 /// How the request authenticates.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Auth {
     None,
     /// `x-api-key` (Anthropic) or `Authorization: Bearer` (OpenAI).
@@ -189,15 +190,56 @@ pub fn curl_config(p: &Provider, auth: &Auth, body: &Value) -> String {
 
 /// The key: `key_cmd`'s output, else `$key_env`, else (Anthropic) the
 /// `ant` sign-in, else none (a local server).
+/// How every request runs: `-q` first so `~/.curlrc` is never read (it
+/// could log headers, the key among them), and a stalled server gives up.
+pub const CURL: &str = "curl -q -sS --connect-timeout 15 --max-time 600 -K -";
+
+/// Bodies past this fail in curl's config reader (a line is capped at
+/// 10 MiB there), so they're refused up front with a clearer message.
+pub const MAX_BODY: usize = 8 << 20;
+
+thread_local! {
+    /// Keys from `key_cmd` / `ant`, kept for the session so a slow command
+    /// (a Keychain prompt, a token refresh) doesn't stall every request.
+    static KEYS: std::cell::RefCell<std::collections::HashMap<String, (Auth, std::time::Instant)>> =
+        Default::default();
+}
+
 pub fn resolve_auth(p: &Provider) -> Result<Auth, String> {
+    let auth = resolve_auth_uncached(p)?;
+    match &auth {
+        Auth::Key(k) | Auth::Bearer(k) if k.chars().any(|c| c.is_control()) => Err(format!(
+            "ai: the key for {} has a line break or control character in it",
+            p.name
+        )),
+        _ => Ok(auth),
+    }
+}
+
+fn resolve_auth_uncached(p: &Provider) -> Result<Auth, String> {
+    let cached = |cmd: &str, ttl: u64, f: &dyn Fn() -> Option<Auth>| -> Option<Auth> {
+        let hit = KEYS.with(|k| {
+            k.borrow()
+                .get(cmd)
+                .filter(|(_, at)| at.elapsed().as_secs() < ttl)
+                .map(|(a, _)| a.clone())
+        });
+        hit.or_else(|| {
+            let a = f()?;
+            KEYS.with(|k| {
+                k.borrow_mut()
+                    .insert(cmd.to_string(), (a.clone(), std::time::Instant::now()))
+            });
+            Some(a)
+        })
+    };
     let run = |cmd: &str| -> Option<String> {
         let out = shell_command(cmd).output().ok()?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !s.is_empty()).then_some(s)
     };
     if let Some(cmd) = &p.key_cmd {
-        return run(cmd)
-            .map(Auth::Key)
+        return cached(cmd, u64::MAX, &|| run(cmd).map(Auth::Key))
             .ok_or_else(|| format!("ai: `{cmd}` (key_cmd for {}) gave no key", p.name));
     }
     if let Some(k) = p.key_env.as_deref().and_then(|v| std::env::var(v).ok()) {
@@ -206,15 +248,15 @@ pub fn resolve_auth(p: &Provider) -> Result<Auth, String> {
         }
     }
     if p.format == "anthropic" {
-        return run("ant auth print-credentials --access-token")
-            .map(Auth::Bearer)
-            .ok_or_else(|| {
-                format!(
-                    "ai: no key for {}: set ANTHROPIC_API_KEY, set orbit.ai.providers.{}.key_cmd, \
+        // sign-in tokens are short-lived: ask again after a few minutes
+        let ant = "ant auth print-credentials --access-token";
+        return cached(ant, 300, &|| run(ant).map(Auth::Bearer)).ok_or_else(|| {
+            format!(
+                "ai: no key for {}: set ANTHROPIC_API_KEY, set orbit.ai.providers.{}.key_cmd, \
                      or run `ant auth login`",
-                    p.name, p.name
-                )
-            });
+                p.name, p.name
+            )
+        });
     }
     Ok(Auth::None)
 }
@@ -286,7 +328,7 @@ pub fn parse_reply(format: &str, raw: &str) -> Result<(String, Usage), String> {
             cut_off: v["choices"][0]["finish_reason"] == "length",
             ..Default::default()
         };
-        return Ok((strip_fences(text), usage));
+        return Ok((text.to_string(), usage));
     }
     if v["stop_reason"] == "refusal" {
         return Err("ai: the model declined this request".into());
@@ -311,12 +353,12 @@ pub fn parse_reply(format: &str, raw: &str) -> Result<(String, Usage), String> {
         cached,
         cut_off: v["stop_reason"] == "max_tokens",
     };
-    Ok((strip_fences(&text), usage))
+    Ok((text, usage))
 }
 
 /// Models wrap code in ``` fences despite being asked not to: unwrap a
 /// reply that is one fenced block.
-fn strip_fences(text: &str) -> String {
+pub fn strip_fences(text: &str) -> String {
     let t = text.trim();
     if let (Some(rest), true) = (t.strip_prefix("```"), t.ends_with("```") && t.len() > 6) {
         if let Some(nl) = rest.find('\n') {
@@ -509,7 +551,10 @@ mod tests {
         assert!(parse_reply("anthropic", r#"{"stop_reason":"refusal","content":[]}"#).is_err());
         let o = r#"{"choices":[{"message":{"content":"```rust\nlet x = 1;\n```"}}],"usage":{"prompt_tokens":3,"completion_tokens":4}}"#;
         let (text, u) = parse_reply("openai", o).unwrap();
-        assert_eq!((text.as_str(), u.input, u.output), ("let x = 1;\n", 3, 4));
+        assert_eq!(
+            (strip_fences(&text).as_str(), u.input, u.output),
+            ("let x = 1;\n", 3, 4)
+        );
         assert!(parse_reply("openai", "<html>502</html>")
             .unwrap_err()
             .contains("not a JSON reply"));

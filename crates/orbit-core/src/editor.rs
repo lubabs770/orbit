@@ -233,6 +233,8 @@ pub struct Prompt {
     pub input: String,
     /// Where `Alt-p`/`Alt-n` are in this label's history.
     pub hist: Option<usize>,
+    /// What was typed before recalling, given back past the newest entry.
+    pub draft: String,
 }
 
 /// What the caller should do after a key.
@@ -990,6 +992,7 @@ impl Editor {
             label: label.to_string(),
             input: String::new(),
             hist: None,
+            draft: String::new(),
         });
     }
 
@@ -1012,8 +1015,12 @@ impl Editor {
                     let h = self.prompt_history.entry(p.label.clone()).or_default();
                     h.retain(|e| *e != p.input);
                     h.push(p.input.clone());
+                    if h.len() > 100 {
+                        h.remove(0);
+                    }
                 }
                 return match p.kind {
+                    PromptKind::Input { .. } if p.input.trim().is_empty() => Dispatch::Handled,
                     PromptKind::Input { command } => Dispatch::Run {
                         name: command,
                         args: vec![p.input],
@@ -1057,7 +1064,10 @@ impl Editor {
             (Some(i), true) => Some(i.saturating_sub(1)),
             (Some(i), false) => (i + 1 < h.len()).then_some(i + 1),
         };
-        prompt.input = next.map(|i| h[i].clone()).unwrap_or_default();
+        if prompt.hist.is_none() {
+            prompt.draft = prompt.input.clone();
+        }
+        prompt.input = next.map_or_else(|| prompt.draft.clone(), |i| h[i].clone());
         prompt.hist = next;
         Dispatch::Handled
     }
