@@ -50,7 +50,7 @@ Guide: docs/user-guide.md. Example plugins: examples/.
    - All four PRs were merged into main by the orchestrator, on Sam's
      word (CI was down; I verified main locally: 204 tests pass, clippy
      clean, macOS only).
-4. **M4 (everything is a buffer): built, 3 stacked PRs, waiting for you.**
+4. ~~M4~~ **merged 2026-12-22** by Sam's word (#5, #6, #7 in order; a local trial merge passed 272 tests, clippy and fmt first, and main's tree matches it). Everything is a buffer:
    Decided 2026-12-22 by your SMS ("GO, all as recommended"); decision
    log in docs/superpowers/specs/M4-proposal.md. Merge in order, each
    one retargeted to main after the one before:
@@ -121,7 +121,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - packaging/: packaging guide + Homebrew formula template (unpublished)
 
 ## Doing
-- Nothing. M4 PRs #5, #6, #7 open (stacked); Sam merges.
+- Nothing. M4 is on main.
 
 ## Next (follow-ups, none blocking)
 - M4 gaps: a pty line over ~1 KB to a program in canonical mode is cut short; runbook sessions and process buffers are Unix-only (Windows uses pipes, no pty); `env` adapter needs a setenv API; a runbook run is two undo steps; folds don't come back on undo
