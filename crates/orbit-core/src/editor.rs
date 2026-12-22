@@ -62,8 +62,10 @@ pub struct Buffer {
     pub version: u64,
     /// Changes against the git index.
     pub git_hunks: Vec<crate::diagnostics::Hunk>,
-    /// Blame per line ("author, date · summary"), when git_blame_inline.
+    /// Blame per line ("author, date · summary"), when git_blame_inline,
+    /// for the text at `blame_version`.
     pub blame: Vec<String>,
+    pub blame_version: u64,
 }
 
 /// Ranges that follow the text as it changes, like selections do. Text
@@ -461,6 +463,7 @@ impl Editor {
                 diagnostics: Vec::new(),
                 git_hunks: Vec::new(),
                 blame: Vec::new(),
+                blame_version: 0,
                 version: 0,
             },
         );
@@ -913,7 +916,9 @@ impl Editor {
                         })
                         .collect();
                     if !text.is_empty() {
-                        self.insert_text(&text);
+                        for c in text.chars() {
+                            crate::pairs::type_char(self, c);
+                        }
                         return Dispatch::Handled;
                     }
                 }

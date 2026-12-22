@@ -406,7 +406,8 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
     let total_lines = orbit_core::movement::line_count(t).max(1);
     let opts = &ed.options;
     let gutter_w: u16 = match opts.line_numbers {
-        LineNumbers::Off => 1,
+        // the sign column plus the git column
+        LineNumbers::Off => 2,
         _ => total_lines.to_string().len() as u16 + 2,
     };
     if r.width <= gutter_w || r.height == 0 {
@@ -635,7 +636,8 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                 }
             }
         } else if opts.git_blame_inline && line == cursor_line && focused {
-            if let Some(blame) = b.blame.get(line).filter(|s| !s.is_empty()) {
+            let current = b.blame_version == b.version;
+            if let Some(blame) = b.blame.get(line).filter(|s| current && !s.is_empty()) {
                 if let Some(c) = (x + 3).checked_sub(v.scroll.1).filter(|c| *c < tw as usize) {
                     let st = base.patch(style(th.get("comment")));
                     text(buf, tx + c as u16, r.y + row, tx + tw, blame, st);

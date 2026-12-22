@@ -112,6 +112,36 @@ fn quotes_and_missing_pairs() {
 }
 
 #[test]
+fn quote_pairs_by_position_and_non_ascii_match() {
+    // cursor on the closing quote
+    let a = app("x 'hi' y");
+    select(&a, 5, 6);
+    feed(&a, "md'");
+    assert_eq!(text(&a), "x hi y");
+    // between two strings there is no pair to delete
+    let b = app("'a' x 'b'");
+    select(&b, 4, 5);
+    feed(&b, "md'");
+    assert_eq!(text(&b), "'a' x 'b'");
+    // mm on a multi-byte character stays put, without an error
+    let c = app("é(x)");
+    select(&c, 0, 1); // chars
+    feed(&c, "mm");
+    assert_eq!(selected(&c), "é");
+    let msgs =
+        c.rt.editor
+            .borrow()
+            .messages
+            .iter()
+            .map(|m| m.text.clone())
+            .collect::<Vec<_>>();
+    assert!(
+        msgs.iter().all(|m| !m.contains("inside a character")),
+        "{msgs:?}"
+    );
+}
+
+#[test]
 fn auto_pairs_from_lua() {
     let a = app("");
     feed(&a, "i(<esc>");
