@@ -401,3 +401,36 @@ fn marks_follow_edits() {
         "deleted text collapses the mark"
     );
 }
+
+// ---- M4a: process buffers ----
+
+#[test]
+fn quit_asks_once_with_live_processes() {
+    let mut ed = editor("#[a|]#");
+    let id = ed.new_buffer(orbit_core::Rope::from_str("$ "), None);
+    let b = ed.buffers.get_mut(&id).unwrap();
+    b.kind = Some("process".into());
+    b.title = Some("*sh*".into());
+    b.live = true;
+    b.modified = true; // a process transcript is never "unsaved"
+    feed(&mut ed, ":q<ret>");
+    assert!(!ed.should_quit);
+    let msg = ed.last_message().unwrap().text.clone();
+    assert!(msg.contains("1 process running"), "{msg}");
+    feed(&mut ed, ":q<ret>");
+    assert!(ed.should_quit, "the second :q quits");
+}
+
+#[test]
+fn process_buffer_closes_despite_typed_text() {
+    let mut ed = editor("#[a|]#");
+    let id = ed.new_buffer(orbit_core::Rope::from_str("$ "), None);
+    ed.show_buffer(id);
+    let b = ed.buffers.get_mut(&id).unwrap();
+    b.kind = Some("process".into());
+    b.title = Some("*sh*".into());
+    b.modified = true;
+    assert_eq!(ed.buffers[&id].name(), "*sh*");
+    feed(&mut ed, ":bc<ret>");
+    assert!(!ed.buffers.contains_key(&id));
+}

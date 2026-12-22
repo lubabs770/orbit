@@ -37,6 +37,7 @@ pub struct App {
     pub shell: Rc<RefCell<crate::shell::Shell>>,
     pub lsp: Rc<RefCell<crate::lsp::Lsp>>,
     pub git: Rc<RefCell<crate::git::Git>>,
+    pub procs: Rc<RefCell<crate::process::Procs>>,
 }
 
 const HOST_COMMANDS: &[(&str, &str)] = &[
@@ -101,6 +102,7 @@ impl App {
             .chain(crate::shell::COMMANDS)
             .chain(crate::lsp::COMMANDS)
             .chain(crate::git::COMMANDS)
+            .chain(crate::process::COMMANDS)
         {
             ed.commands
                 .define(name, desc, Handler::Host(name.to_string()));
@@ -120,11 +122,15 @@ impl App {
         let shell = Rc::new(RefCell::new(crate::shell::Shell::default()));
         let lsp = Rc::new(RefCell::new(crate::lsp::Lsp::default()));
         let git = Rc::new(RefCell::new(crate::git::Git::default()));
+        let procs = Rc::new(RefCell::new(crate::process::Procs::default()));
         crate::git::lua_api(&rt).map_err(|e| e.to_string())?;
+        crate::process::lua_api(&rt, &procs).map_err(|e| e.to_string())?;
         {
             let (host, shell, lsp, git) = (host.clone(), shell.clone(), lsp.clone(), git.clone());
+            let procs = procs.clone();
             rt.set_host(Rc::new(move |rt, name, args| {
                 crate::shell::run(rt, &shell, name, args)
+                    .or_else(|| crate::process::run(rt, &procs, name, args))
                     .or_else(|| crate::git::run(rt, &git, name))
                     .or_else(|| crate::lsp::run(rt, &lsp, &host, &shell, name, args))
                     .unwrap_or_else(|| run_host(rt, &host, name, args))
@@ -145,6 +151,7 @@ impl App {
             shell,
             lsp,
             git,
+            procs,
         };
         let theme = app.rt.editor.borrow().options.theme.clone();
         if let Err(e) = app.set_theme(&theme) {
@@ -181,6 +188,15 @@ impl App {
             return;
         }
         if self.popup_key(&key) {
+            return;
+        }
+        let proc_cmd =
+            crate::process::key_command(&self.procs.borrow(), &self.rt.editor.borrow(), &key);
+        if let Some(cmd) = proc_cmd {
+            crate::lsp::close_completion(&self.rt, &self.lsp);
+            if let Err(e) = self.rt.dispatch(cmd, &vec![], None) {
+                self.rt.editor.borrow_mut().error(e);
+            }
             return;
         }
         let was_open = self.lsp.borrow().completion.is_some();
@@ -280,7 +296,14 @@ impl App {
 
     /// Everything that arrives from outside: job output, language servers.
     pub fn poll(&self) -> bool {
-        let a = self.poll_jobs();
+        let p = self
+            .procs
+            .borrow_mut()
+            .poll(&mut self.rt.editor.borrow_mut());
+        if p {
+            self.rt.fire_events();
+        }
+        let a = self.poll_jobs() || p;
         let b = self.poll_lsp();
         self.git.borrow_mut().sync(&self.rt);
         let c = self.git.borrow_mut().poll(&self.rt);

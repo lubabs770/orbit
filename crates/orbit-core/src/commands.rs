@@ -1110,10 +1110,18 @@ fn quit(e: &mut Editor) -> R {
     if e.layout.views().len() > 1 {
         return e.close_view();
     }
-    if let Some(b) = e.buffers.values().find(|b| b.modified) {
+    if let Some(b) = e.buffers.values().find(|b| b.unsaved()) {
         return Err(format!(
             "unsaved changes in {} (:w to save, :q! to discard)",
             b.name()
+        ));
+    }
+    let live = e.buffers.values().filter(|b| b.live).count();
+    if live > 0 && !e.quit_warned {
+        e.quit_warned = true;
+        let s = if live == 1 { "" } else { "es" };
+        return Err(format!(
+            "{live} process{s} running: :q again stops them and quits"
         ));
     }
     e.should_quit = true;
@@ -1135,7 +1143,7 @@ fn cycle_buffer(e: &mut Editor, forward: bool) -> R {
 
 fn close_buffer(e: &mut Editor) -> R {
     let cur = e.view().buffer;
-    if e.buffers[&cur].modified {
+    if e.buffers[&cur].unsaved() {
         return Err(format!("unsaved changes in {}", e.buffers[&cur].name()));
     }
     e.buffers.remove(&cur);

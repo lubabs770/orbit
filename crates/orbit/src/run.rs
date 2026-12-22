@@ -111,6 +111,14 @@ fn main_loop(app: &App) -> Result<(), String> {
         }));
     }
     {
+        let proc_tx = std::sync::Mutex::new(tx.clone());
+        app.procs.borrow_mut().set_wake(Arc::new(move || {
+            if let Ok(t) = proc_tx.lock() {
+                let _ = t.send(AppEvent::Socket);
+            }
+        }));
+    }
+    {
         let git_tx = std::sync::Mutex::new(tx.clone());
         app.git.borrow_mut().set_wake(Arc::new(move || {
             if let Ok(t) = git_tx.lock() {
