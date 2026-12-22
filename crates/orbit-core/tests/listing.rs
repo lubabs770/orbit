@@ -84,3 +84,26 @@ fn typing_at_the_start_of_a_name_is_a_rename() {
 fn delete_one_rename_the_next() {
     assert_eq!(run("xdAX<esc>"), ch(&[("beta", "betaX")], &["alpha"], &[]));
 }
+
+#[test]
+fn moving_a_line_is_not_delete_and_create() {
+    assert_eq!(run("xdp"), ch(&[], &[], &[]));
+    assert_eq!(run("ggxdgep"), ch(&[], &[], &[]));
+    assert_eq!(run("jxdkP"), ch(&[], &[], &[]));
+}
+
+#[test]
+fn undo_back_to_the_listing_changes_nothing() {
+    assert_eq!(run("%du"), ch(&[], &[], &[]));
+    assert_eq!(run("jxd<esc>kxd<esc>uu"), ch(&[], &[], &[]));
+}
+
+#[test]
+fn a_pasted_copy_is_new() {
+    assert_eq!(run("xyp"), ch(&[], &[], &["alpha"]));
+}
+
+#[test]
+fn renaming_onto_another_name_is_a_rename() {
+    assert_eq!(run("jghvglcgamma<esc>"), ch(&[("beta", "gamma")], &[], &[]));
+}

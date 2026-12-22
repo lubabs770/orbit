@@ -8,7 +8,9 @@
 //! mark along). So retyping a whole line keeps its item, a deleted line's
 //! mark (collapsed onto the next line) loses to that line's own, a line
 //! joined onto the one above loses its item, and a line with no mark is
-//! new. A pasted copy of a line is new too.
+//! new. Before any of that, a line that reads exactly as an item was
+//! listed is that item: moving a line with `dd`/`p` or undoing back to the
+//! listing changes nothing. A pasted copy of a line is new.
 
 use crate::editor::Buffer;
 
@@ -83,21 +85,46 @@ pub fn changes(buf: &Buffer, lines: &[Line]) -> Changes {
     for (i, line) in mid_line {
         owner[line].get_or_insert(i);
     }
-    let mut ch = Changes::default();
+    // a line that reads exactly as some item was listed is that item (a
+    // line moved with dd/p, or brought back by undo, has lost its mark);
+    // its own mark's item first if that matches
+    let texts: Vec<String> = (0..t.len_lines())
+        .map(|n| {
+            t.line(n)
+                .to_string()
+                .trim_end_matches(['\n', '\r'])
+                .to_string()
+        })
+        .collect();
     let mut kept = vec![false; lines.len()];
-    for (n, o) in owner.iter().enumerate() {
-        let text = t.line(n).to_string();
-        let text = text.trim_end_matches(['\n', '\r']);
-        match o {
-            Some(i) if !text.trim().is_empty() => {
-                kept[*i] = true;
-                if text != lines[*i].text {
-                    ch.renamed.push((lines[*i].id.clone(), text.to_string()));
-                }
+    let mut taken = vec![false; texts.len()];
+    // first lines whose own item reads the same, then the rest by text
+    for (n, text) in texts.iter().enumerate() {
+        if let Some(i) = owner[n].filter(|i| lines[*i].text == *text && !kept[*i]) {
+            kept[i] = true;
+            taken[n] = true;
+        }
+    }
+    for (n, text) in texts.iter().enumerate() {
+        if taken[n] {
+            continue;
+        }
+        if let Some(i) = (0..lines.len()).find(|i| !kept[*i] && lines[*i].text == *text) {
+            kept[i] = true;
+            taken[n] = true;
+        }
+    }
+    let mut ch = Changes::default();
+    for (n, text) in texts.iter().enumerate() {
+        if taken[n] || text.trim().is_empty() {
+            continue;
+        }
+        match owner[n] {
+            Some(i) if !kept[i] => {
+                kept[i] = true;
+                ch.renamed.push((lines[i].id.clone(), text.clone()));
             }
-            Some(_) => {}
-            None if !text.trim().is_empty() => ch.added.push(text.to_string()),
-            None => {}
+            _ => ch.added.push(text.clone()),
         }
     }
     ch.deleted = lines

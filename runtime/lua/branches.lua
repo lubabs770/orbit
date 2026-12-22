@@ -3,6 +3,10 @@
 -- only merged branches), add a line to create one at HEAD. :w applies.
 --   <ret>  switch to the branch under the cursor
 
+
+-- needs the editor host (not there when Lua is embedded on its own)
+if not orbit.adapter then return end
+
 local function git(dir, ...)
   local r = orbit.exec({ "git", "-C", dir, ... })
   if r.code ~= 0 then error((r.stderr:gsub("%s+$", "")), 0) end
@@ -23,17 +27,13 @@ orbit.adapter.define("git-branch", {
     return out
   end,
   apply = function(ctx, ch)
-    local errors = {}
-    local function try(...)
-      local ok, err = pcall(git, ctx.arg, ...)
-      if not ok then table.insert(errors, err) end
+    -- stop at the first failure: later steps may depend on it
+    for _, r in ipairs(ch.renamed) do git(ctx.arg, "branch", "-m", r.id, r.text) end
+    for _, id in ipairs(ch.deleted) do
+      local ok, err = pcall(git, ctx.arg, "branch", "-d", id)
+      if not ok then error(err .. " (git branch -D " .. id .. " deletes it anyway)", 0) end
     end
-    for _, r in ipairs(ch.renamed) do try("branch", "-m", r.id, r.text) end
-    for _, id in ipairs(ch.deleted) do try("branch", "-d", id) end
-    for _, name in ipairs(ch.added) do try("branch", name) end
-    if #errors > 0 then
-      error(table.concat(errors, "; ") .. " (git branch -D <name> deletes an unmerged branch)", 0)
-    end
+    for _, name in ipairs(ch.added) do git(ctx.arg, "branch", name) end
   end,
   keys = {
     ["<ret>"] = function(ctx)
