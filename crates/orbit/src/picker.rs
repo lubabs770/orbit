@@ -14,6 +14,10 @@ pub enum PickerKind {
     Files,
     Buffers(Vec<BufferId>),
     Themes,
+    /// Places to jump to: file, LSP position, UTF-8 positions.
+    Locations(Vec<(std::path::PathBuf, serde_json::Value, bool)>),
+    /// A server's code actions.
+    Actions(usize, Vec<serde_json::Value>),
 }
 
 pub struct Picker {

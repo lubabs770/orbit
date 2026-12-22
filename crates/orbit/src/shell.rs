@@ -80,6 +80,13 @@ enum Target {
         /// Deleted when the job ends (the runner's temporary file).
         cleanup: Option<PathBuf>,
     },
+    /// A linter: output parsed into diagnostics for `buf` at the end.
+    Lint {
+        buf: BufferId,
+        name: String,
+        pattern: Option<String>,
+        out: String,
+    },
     /// Output collected; applied with the rest of its batch at the end.
     Collect { batch: u64, slot: usize },
 }
@@ -453,6 +460,35 @@ fn drop_target(sh: &mut Shell, id: JobId) {
     }
 }
 
+/// Runs a linter for `buf`; its findings replace its earlier diagnostics.
+pub fn start_lint(
+    shell: &RefCell<Shell>,
+    buf: BufferId,
+    command: String,
+    cwd: PathBuf,
+    name: String,
+    pattern: Option<String>,
+) {
+    let mut sh = shell.borrow_mut();
+    let id = sh.jobs.spawn(Spec {
+        command,
+        cwd: Some(cwd),
+        stdin: None,
+    });
+    sh.targets.insert(
+        id,
+        (
+            buf,
+            Target::Lint {
+                buf,
+                name,
+                pattern,
+                out: String::new(),
+            },
+        ),
+    );
+}
+
 fn new_run(sh: &mut Shell, jobs: usize) -> u64 {
     sh.next_run += 1;
     sh.runs.insert(sh.next_run, (jobs, Vec::new()));
@@ -764,6 +800,11 @@ impl App {
             return;
         };
         match target {
+            Target::Lint { out, .. } => {
+                if out.len() < MAX_OUTPUT {
+                    out.push_str(&chunk);
+                }
+            }
             Target::Collect { batch, slot } => {
                 let (b, s) = (*batch, *slot);
                 let mut over = false;
@@ -933,6 +974,18 @@ impl App {
                 let mut sh = self.shell.borrow_mut();
                 for o in sh.outputs.iter_mut().filter(|o| o.3 == Some(id)) {
                     o.3 = None;
+                }
+            }
+            Target::Lint {
+                buf,
+                name,
+                pattern,
+                out,
+            } => {
+                let mut ed = self.rt.editor.borrow_mut();
+                if let Some(b) = ed.buffers.get_mut(&buf) {
+                    let reports = crate::lsp::parse_lint(&out, pattern.as_deref(), &b.text);
+                    b.set_diagnostics(&name, reports);
                 }
             }
             Target::Collect { batch, slot } => {

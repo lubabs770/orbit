@@ -51,6 +51,14 @@ local normal = {
   ["!"] = "shell.insert", ["<A-!>"] = "shell.run_line", ["|"] = "shell.pipe",
   ["<space>!"] = "shell.to_buffer", ["<C-c>"] = "shell.cancel",
   ["<space>p"] = "clipboard.paste_after", ["<space>P"] = "clipboard.paste_before",
+  -- M3a: language servers
+  K = "lsp.hover", gd = "lsp.definition", gy = "lsp.type_definition",
+  gi = "lsp.implementation", gr = "lsp.references",
+  ["]d"] = "diagnostics.next", ["[d"] = "diagnostics.prev",
+  ["<space>R"] = "lsp.rename", ["<space>a"] = "lsp.code_actions",
+  ["<space>s"] = "lsp.symbols", ["<space>d"] = "diagnostics.picker",
+  ["<space>D"] = "diagnostics.workspace", ["<space>k"] = "diagnostics.show",
+  ["<space>="] = "lsp.format",
 }
 
 for keys, cmd in pairs(normal) do
@@ -63,11 +71,13 @@ group("normal", "<space>", "space")
 group("normal", "<space>w", "window")
 group("normal", "g", "goto")
 group("normal", "<C-w>", "window")
+group("normal", "]", "next")
+group("normal", "[", "previous")
 
 local insert = {
   ["<esc>"] = "mode.normal", ["<ret>"] = "insert.newline",
   ["<bs>"] = "insert.backspace", ["<del>"] = "insert.delete",
-  ["<tab>"] = "insert.tab",
+  ["<tab>"] = "insert.tab", ["<C-x>"] = "lsp.complete",
   ["<left>"] = "move.left", ["<right>"] = "move.right",
   ["<up>"] = "move.up", ["<down>"] = "move.down",
 }

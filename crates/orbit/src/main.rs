@@ -18,6 +18,22 @@ fn main() {
         println!("orbit {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    if cli.health {
+        let app = orbit::app::App::new(orbit::app::AppOptions {
+            clean: cli.clean,
+            config_dir: orbit::app::default_config_dir(),
+            runtime_dir: orbit::app::default_runtime_dir(),
+            palette: None,
+        });
+        match app {
+            Ok(app) => print!("{}", orbit::lsp::health(&app.rt)),
+            Err(e) => {
+                eprintln!("orbit: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Err(e) = orbit::run::run(&cli.files, cli.clean) {
         eprintln!("orbit: {e}");
         std::process::exit(1);

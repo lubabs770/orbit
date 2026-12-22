@@ -346,6 +346,12 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
     }),
 ];
 
+/// A built-in command's function, even when a host or Lua command has
+/// replaced it by name (format-on-save wraps `file.save`).
+pub fn native(name: &str) -> Option<NativeFn> {
+    COMMANDS.iter().find(|c| c.0 == name).map(|c| c.2)
+}
+
 pub fn register(ed: &mut Editor) {
     for (name, desc, f) in COMMANDS {
         ed.commands.define(name, desc, Handler::Native(*f));

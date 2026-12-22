@@ -62,7 +62,7 @@ pub fn shell_command(command: &str) -> Command {
 const BACKLOG: usize = 4096;
 
 /// Kills a job's whole process tree: the shell and whatever it started.
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     #[cfg(unix)]
     // SAFETY: plain syscall; a negative pid targets the job's process group
     // (each job is spawned as its own group leader).

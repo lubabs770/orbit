@@ -167,7 +167,8 @@ Options: `theme`, `theme_background`, `which_key`, `which_key_delay_ms`,
 `line_numbers` (`absolute`/`relative`/`off`), `soft_wrap`, `buffer_tabs`,
 `picker_backend` (`nucleo`/`fzf`), `cursor_trail`, `cursor_trail_len`,
 `cursor_trail_ms`, `mouse`, `tab_width`, `scrolloff`, `shell_output`,
-`shell_stream` (see section 10).
+`shell_stream` (see section 10), `diagnostics`, `format_on_save`,
+`completion_auto` (section 11).
 
 Try things live: `:lua orbit.option.set("soft_wrap", true)`, or
 `:source ~/.config/orbit/init.lua` after editing your config.
@@ -248,7 +249,71 @@ beside the source.
 **Hooks:** `orbit.on("job.finished", function(ev) ... end)` gets
 `ev.command`, `ev.code` and `ev.buffer` when a job ends.
 
-## 11. Scripting from outside: `orbit ctl`
+## 11. Language servers, formatters, linters
+
+Open a file and Orbit starts its language server, if one is installed:
+rust-analyzer, basedpyright or pyright, lua-language-server, gopls,
+typescript-language-server, clangd, taplo, marksman, the JSON server.
+Orbit never installs anything. Run `orbit --health` (or `:health`) to see
+what is found and the command to install what isn't.
+
+| Keys | What |
+| --- | --- |
+| `K` | documentation for the symbol under the cursor (any key closes it) |
+| `gd` `gy` `gi` | go to definition, type definition, implementation |
+| `gr` | references, in a picker |
+| `<space>s` | symbols in this file |
+| `<space>R`, `:rename name` | rename everywhere |
+| `<space>a` | code actions (quick fixes, refactors) |
+| `<space>=`, `:format` | format the file |
+| `]d` `[d` | next / previous diagnostic |
+| `<space>d` `<space>D` | diagnostics in this file / the workspace |
+| `<space>k` | the full messages on this line |
+| `:lsp-restart` | restart the servers |
+
+**Diagnostics** show as a sign in the gutter and an underline; errors also
+show their message at the end of the line. Change it:
+
+```lua
+orbit.option.set("diagnostics", "sign")    -- gutter sign only
+orbit.option.set("diagnostics", "default") -- sign + underline, errors at line end
+orbit.option.set("diagnostics", "inline")  -- every message at its line end
+```
+
+**Completion** pops up as you type. `<C-n>`/`<C-p>` or the arrows move,
+`<Tab>` or `<C-y>` accepts, and `<Enter>` accepts only after you moved in the
+list (otherwise it's a newline). `<Esc>` closes the list. `<C-x>` opens it by
+hand; `orbit.option.set("completion_auto", false)` makes that the only way.
+Without a server it offers words from your open buffers. Signature help
+shows above the cursor after `(`.
+
+**Formatting on save** is on: before each `:w`, Orbit runs the formatter for
+the file (from `orbit.formatters`, if the program is installed, for example
+rustfmt, ruff, gofmt, prettier, stylua) or else the language server's. A
+formatter that fails or takes over 3 seconds leaves the text alone and the
+file is saved anyway. Turn it off with
+`orbit.option.set("format_on_save", false)`.
+
+**Linters** from `orbit.linters` (shellcheck for shell scripts by default)
+run after each save; their findings are diagnostics like the server's.
+
+Everything is configured in Lua (`runtime/lua/lsp.lua` has the defaults):
+
+```lua
+-- another server for Python
+orbit.lsp.languages.python.servers = {
+  { name = "pylsp", cmd = { "pylsp" }, settings = { pylsp = { plugins = {} } } },
+}
+-- a new language
+orbit.lsp.languages.zig = {
+  extensions = { "zig" }, roots = { "build.zig" },
+  servers = { { name = "zls", cmd = { "zls" }, install = "brew install zls" } },
+}
+orbit.formatters.zig = "zig fmt --stdin"
+orbit.linters.py = { cmd = "ruff check --output-format concise %f" }
+```
+
+## 12. Scripting from outside: `orbit ctl`
 
 Each running Orbit listens on a private local socket and sets
 `ORBIT_SOCKET` for programs started from it. `orbit ctl` talks to it (the
@@ -266,14 +331,14 @@ The protocol is JSON-RPC 2.0, one object per line. Methods: `state.get`,
 `command.list`, `command.run`, `buffer.read`, `buffer.edit`,
 `selection.set`, `events.subscribe`. Offsets are bytes.
 
-## 12. Crash recovery
+## 13. Crash recovery
 
 If Orbit crashes it restores your terminal and saves unsaved buffers to
 `~/.local/state/orbit/recovery` (private to you). On the next start it
 tells you; `:recover` opens them (with their original paths, marked
 unsaved) and `:recover-clear` deletes them.
 
-## 13. Troubleshooting
+## 14. Troubleshooting
 
 | Symptom | Try |
 | --- | --- |

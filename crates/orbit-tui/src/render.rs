@@ -197,6 +197,10 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
         draw_view(buf, inner, ed, p.view, base, &mut info);
     }
 
+    if let (Some(p), Some(cur)) = (&ed.popup, info.cursor) {
+        draw_popup(buf, edit, cur, p, th, base);
+    }
+
     if let Some(pk) = f.picker {
         draw_picker(buf, edit, pk, th, base);
     }
@@ -210,6 +214,67 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
         }
     }
     info
+}
+
+/// Underline in the diagnostic's colour (Helix: `diagnostic.error`, else
+/// the `error` scope's foreground).
+fn diag_style(th: &Theme, sev: orbit_core::diagnostics::Severity) -> Style {
+    let scope = format!("diagnostic.{}", sev.scope());
+    let d = th.try_get(&scope).unwrap_or_default();
+    let color_of = d.underline.or(d.fg).or(th.get(sev.scope()).fg);
+    let mut st = Style::default().add_modifier(Modifier::UNDERLINED);
+    if let Some(c) = color_of {
+        st = st.underline_color(color(c));
+    }
+    st
+}
+
+/// The popup below the cursor (or above it), kept inside `edit`.
+fn draw_popup(
+    buf: &mut Buffer,
+    edit: Rect,
+    (cx, cy): (u16, u16),
+    p: &orbit_core::diagnostics::Popup,
+    th: &Theme,
+    base: Style,
+) {
+    if p.lines.is_empty() || edit.width < 4 || edit.height < 3 {
+        return;
+    }
+    let st = base.patch(style(th.get("ui.popup")));
+    let sel = st.patch(style(
+        th.try_get("ui.menu.selected")
+            .unwrap_or(th.get("ui.selection")),
+    ));
+    let max_h: u16 = 10;
+    let w = (p.lines.iter().map(|l| l.width()).max().unwrap_or(1) as u16 + 2)
+        .min(edit.width.saturating_sub(2).max(4))
+        .min(60);
+    let below = edit.y + edit.height - cy.saturating_add(1);
+    let above_room = cy.saturating_sub(edit.y);
+    let up = if p.above {
+        above_room >= 2
+    } else {
+        below < 3 && above_room > below
+    };
+    let room = if up { above_room } else { below };
+    let h = (p.lines.len() as u16).min(max_h).min(room);
+    if h == 0 {
+        return;
+    }
+    let y = if up { cy - h } else { cy + 1 };
+    let x = cx.min(edit.x + edit.width - w);
+    let first = p.selected.map_or(0, |s| s.saturating_sub(h as usize - 1));
+    for (i, line) in p.lines.iter().skip(first).take(h as usize).enumerate() {
+        let row = y + i as u16;
+        let rs = if p.selected == Some(first + i) {
+            sel
+        } else {
+            st
+        };
+        fill(buf, Rect::new(x, row, w, 1), rs);
+        text(buf, x + 1, row, x + w - 1, line, rs);
+    }
 }
 
 fn draw_border(buf: &mut Buffer, r: Rect, st: Style) {
@@ -390,6 +455,21 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
         .map(|s| s.highlights(&b.text, byte_range))
         .unwrap_or_default();
 
+    // diagnostics: a sign in the gutter's first column, underlines, and
+    // messages after the line (per the `diagnostics` option)
+    let diag_mode = opts.diagnostics.as_str();
+    let worst = b.worst_per_line(first_line..last_line.max(first_line + 1));
+    let first_char = t.line_to_char(first_line);
+    let last_char = t.line_to_char(last_line);
+    let under: Vec<(usize, usize, Style)> = if diag_mode == "sign" {
+        Vec::new()
+    } else {
+        b.diagnostic_ranges()
+            .into_iter()
+            .filter(|(a, z, _)| *z >= first_char && *a <= last_char)
+            .map(|(a, z, d)| (a, z.max(a + 1), diag_style(th, d.severity)))
+            .collect()
+    };
     let tab = opts.tab_width.max(1) as usize;
     let mut row = 0u16;
     let mut line = first_line;
@@ -408,6 +488,11 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                 lnr
             };
             text(buf, r.x + 1, y, tx, &s, st);
+        }
+        let line_diag = worst.iter().find(|(l, _)| *l == line).map(|(_, d)| *d);
+        if let Some(d) = line_diag {
+            let st = base.patch(style(th.get(d.severity.scope())));
+            put(buf, r.x, y, d.severity.sign(), st);
         }
         if line >= t.len_lines() {
             break;
@@ -437,6 +522,9 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                 .find(|(rg, _)| rg.start <= byte && byte < rg.end)
             {
                 st = st.patch(style(th.get(name)));
+            }
+            if let Some((_, _, u)) = under.iter().find(|(a, z, _)| *a <= c && c < *z) {
+                st = st.patch(*u);
             }
             for (from, to, cur, prim) in &ranges {
                 if *cur == c && focused {
@@ -508,6 +596,32 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                     if focused && ranges.iter().any(|(_, _, cur, p)| *cur == eol && *p) {
                         info.cursor = Some((sx, sy));
                     }
+                }
+            }
+        }
+        // the message after the line
+        if let Some(d) = line_diag.filter(|d| {
+            diag_mode == "inline"
+                || (diag_mode == "default"
+                    && d.severity == orbit_core::diagnostics::Severity::Error)
+        }) {
+            let col = x + 2;
+            let row_m = row
+                + if opts.soft_wrap {
+                    (x / tw as usize) as u16
+                } else {
+                    0
+                };
+            let on_screen = if opts.soft_wrap {
+                Some(col % tw as usize)
+            } else {
+                col.checked_sub(v.scroll.1)
+            };
+            if let (Some(c), true) = (on_screen, row_m < r.height) {
+                if c < tw as usize {
+                    let msg = d.message.lines().next().unwrap_or("");
+                    let st = base.patch(style(th.get(d.severity.scope())));
+                    text(buf, tx + c as u16, r.y + row_m, tx + tw, msg, st);
                 }
             }
         }
@@ -633,6 +747,39 @@ mod tests {
             .iter()
             .all(|c| !c.symbol().chars().any(char::is_control)));
         assert!(rows(&buf)[0].contains('\u{fffd}'), "{:?}", rows(&buf));
+    }
+
+    #[test]
+    fn diagnostics_sign_underline_and_message() {
+        use orbit_core::diagnostics::{Report, Severity};
+        let mut ed = editor("let x = 1;\nfoo();");
+        let id = ed.buffer().id;
+        ed.buffers.get_mut(&id).unwrap().set_diagnostics(
+            "t",
+            vec![Report {
+                from: 11,
+                to: 14,
+                severity: Severity::Error,
+                message: "no foo".into(),
+            }],
+        );
+        let r = rows(&render(&ed, 30, 4, None));
+        assert!(r[1].starts_with("●2 foo();  no foo"), "{:?}", r[1]);
+        ed.options.diagnostics = "sign".into();
+        let r = rows(&render(&ed, 30, 4, None));
+        assert!(!r[1].contains("no foo"));
+    }
+
+    #[test]
+    fn popup_draws_below_the_cursor() {
+        let mut ed = editor("ab");
+        ed.popup = Some(orbit_core::diagnostics::Popup {
+            lines: vec!["alpha".into(), "beta".into()],
+            selected: Some(1),
+            ..Default::default()
+        });
+        let r = rows(&render(&ed, 20, 5, None));
+        assert!(r[1].contains("alpha") && r[2].contains("beta"), "{r:?}");
     }
 
     #[test]

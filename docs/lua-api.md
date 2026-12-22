@@ -98,7 +98,8 @@ orbit.option.get("which_key_delay_ms")   -- 400
 `which_key_delay_ms`, `line_numbers` (`"absolute" "relative" "off"`),
 `soft_wrap`, `buffer_tabs`, `picker_backend` (`"nucleo" "fzf"`), `cursor_trail`, `cursor_trail_len`, `cursor_trail_ms`,
 `mouse`, `tab_width`, `scrolloff`, `shell_output` (`"inline" "buffer"
-"buffer-background" "replace"`), `shell_stream`.
+"buffer-background" "replace"`), `shell_stream`, `diagnostics` (`"sign" "default" "inline"`),
+`format_on_save`, `completion_auto`.
 
 ## Misc
 ```lua
@@ -114,3 +115,19 @@ orbit.mode.set("select")
 table.insert(orbit.statusline.left, function(view) return view:buffer():name() end)
 orbit.statusline.right
 ```
+
+## Language servers, formatters, linters
+```lua
+orbit.lsp.languages.<lang> = {
+  extensions = { "ext" }, roots = { "marker-file" },
+  servers = { { name = "x", cmd = { "x", "--stdio" }, install = "how to install",
+                settings = {}, init_options = {} } },   -- first one found on PATH wins
+}
+orbit.formatters.<ext> = "cmd args %f"      -- stdin in, stdout out; %f = file path
+orbit.linters.<ext> = { cmd = "cmd %f", pattern = "(?P<line>\\d+):(?P<message>.*)" }
+```
+Commands: `lsp.hover`, `lsp.definition`, `lsp.type_definition`,
+`lsp.implementation`, `lsp.references`, `lsp.symbols`, `lsp.rename`,
+`lsp.code_actions`, `lsp.format`, `lsp.complete`, `lsp.signature`,
+`lsp.restart`, `diagnostics.next`, `diagnostics.prev`, `diagnostics.picker`,
+`diagnostics.workspace`, `diagnostics.show`, `health`.

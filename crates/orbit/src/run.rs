@@ -110,6 +110,14 @@ fn main_loop(app: &App) -> Result<(), String> {
             }
         }));
     }
+    {
+        let lsp_tx = std::sync::Mutex::new(tx.clone());
+        app.lsp.borrow_mut().set_wake(Arc::new(move || {
+            if let Ok(t) = lsp_tx.lock() {
+                let _ = t.send(AppEvent::Socket);
+            }
+        }));
+    }
     let wake_tx = std::sync::Mutex::new(tx.clone());
     let mut server = match Server::start(
         &endpoint,
@@ -235,7 +243,7 @@ fn main_loop(app: &App) -> Result<(), String> {
                     if let Some(key) = to_key(k) {
                         app.handle_key(key);
                         // output held back during insert mode goes in on <esc>
-                        app.poll_jobs();
+                        app.poll();
                     }
                 }
                 AppEvent::Input(Event::Mouse(m)) => {
@@ -246,7 +254,7 @@ fn main_loop(app: &App) -> Result<(), String> {
                 AppEvent::Input(Event::Paste(s)) => app.paste(&s),
                 AppEvent::Input(_) => {} // resize, focus: just redraw
                 AppEvent::Socket => {
-                    app.poll_jobs();
+                    app.poll();
                 }
             }
         }

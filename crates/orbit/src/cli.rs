@@ -7,6 +7,8 @@ pub struct Cli {
     pub clean: bool,
     pub version: bool,
     pub help: bool,
+    /// Print which language servers, formatters and linters are installed.
+    pub health: bool,
     pub files: Vec<PathBuf>,
     /// `orbit ctl ...` arguments, if that's what was run.
     pub ctl: Option<Vec<String>>,
@@ -17,6 +19,7 @@ pub const HELP: &str = "orbit — a modal editor you live in
 usage:
   orbit [--clean] [FILES..]   edit files (--clean skips your config)
   orbit ctl <...>             talk to a running orbit (orbit ctl --help)
+  orbit --health              which language servers and formatters are installed
   orbit --version | --help";
 
 pub fn parse(args: &[String]) -> Result<Cli, String> {
@@ -33,6 +36,7 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             "--clean" => cli.clean = true,
             "--version" | "-V" => cli.version = true,
             "--help" | "-h" => cli.help = true,
+            "--health" => cli.health = true,
             s if s.starts_with('-') && s.len() > 1 => {
                 return Err(format!("unknown option {s}\n\n{HELP}"))
             }

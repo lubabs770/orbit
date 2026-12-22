@@ -563,6 +563,7 @@ dependencies = [
  "orbit-core",
  "orbit-lua",
  "orbit-tui",
+ "regex",
  "serde",
  "serde_json",
  "widestring",
@@ -594,6 +595,7 @@ version = "0.1.0"
 dependencies = [
  "mlua",
  "orbit-core",
+ "serde_json",
 ]
 
 [[package]]
