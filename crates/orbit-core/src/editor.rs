@@ -72,6 +72,7 @@ pub struct Buffer {
     pub title: Option<String>,
     /// A running process writes to this buffer (`:q` asks first).
     pub live: bool,
+    pub folds: Vec<crate::fold::Fold>,
 }
 
 /// Ranges that follow the text as it changes, like selections do. Text
@@ -487,6 +488,7 @@ impl Editor {
                 kind: None,
                 title: None,
                 live: false,
+                folds: Vec::new(),
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -786,11 +788,18 @@ impl Editor {
     }
 
     /// Restores selection invariants on every view; call after each command.
+    /// A cursor that ended up inside a closed fold opens it.
     pub fn finish_command(&mut self) {
         let insert = self.mode == Mode::Insert;
-        for v in self.views.values_mut() {
-            if let Some(b) = self.buffers.get(&v.buffer) {
+        let focus = self.focus;
+        for (id, v) in self.views.iter_mut() {
+            if let Some(b) = self.buffers.get_mut(&v.buffer) {
                 v.selection = v.selection.ensure_invariants(b.text.slice(..), insert);
+                if *id == focus && !b.folds.is_empty() {
+                    let t = b.text.slice(..);
+                    let line = t.char_to_line(v.selection.primary().cursor(t));
+                    b.reveal(line);
+                }
             }
         }
         // A command waiting for a char (`2f`) keeps its count for the char.
@@ -1058,6 +1067,7 @@ impl Editor {
             "process-kill" => "process.kill",
             "repl-attach" => return Ok(whole_rest("repl.attach")),
             "branches" => "git.branches",
+            "runbook-all" => "runbook.run_all",
             "jobs" => "shell.jobs",
             "health" | "checkhealth" => "health",
             "format" | "fmt" => "lsp.format",
@@ -1111,11 +1121,21 @@ impl Editor {
             crate::movement::display_col(text.slice(..), cursor, self.options.tab_width as usize);
         let h = area.h as usize;
         let off = (self.options.scrolloff as usize).min(h.saturating_sub(1) / 2);
+        let buf = &self.buffers[&v.buffer];
         let v = self.views.get_mut(&view).unwrap();
-        if line < v.scroll.0 + off {
-            v.scroll.0 = line.saturating_sub(off);
-        } else if h > 0 && line + off >= v.scroll.0 + h {
-            v.scroll.0 = line + off + 1 - h;
+        if h > 0 {
+            // count shown rows, not lines: closed folds take one row
+            let spans = buf.closed_spans();
+            let back = |rows: usize| {
+                let mut l = crate::fold::shown(&spans, line);
+                for _ in 0..rows {
+                    l = crate::fold::prev_shown(&spans, l);
+                }
+                l
+            };
+            let top = crate::fold::shown(&spans, v.scroll.0);
+            let (highest, lowest) = (back(off), back(h - 1 - off));
+            v.scroll.0 = top.clamp(lowest, highest);
         }
         let w = area.w as usize;
         if !self.options.soft_wrap && w > 8 {

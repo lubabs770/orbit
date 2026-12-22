@@ -177,9 +177,29 @@ Helpers adapters use:
 ```lua
 orbit.fs.list(dir)          -- { {name=, dir=true|false}, ... }, folders first
 orbit.fs.rename(from, to)   -- makes to's folder; refuses an existing to
-orbit.fs.trash(path)        -- system trash; returns a note if it had to delete instead
+orbit.fs.trash(path)        -- system trash; an error (nothing deleted) if it can't
 orbit.fs.mkdir(path)  orbit.fs.touch(path)  orbit.fs.is_dir(path)  orbit.fs.exists(path)
 orbit.exec({ "git", "status" }, { cwd = dir })  -- waits: {code=, stdout=, stderr=}
 ```
 Commands: `adapter.open`, `adapter.apply`, `adapter.refresh`,
 `adapter.confirm`, `files.parent`, `git.branches`.
+
+## Runbooks and folds
+```lua
+orbit.runbook.fold_over = 10               -- fold output longer than this
+orbit.runbook.aliases.python = "py"        -- fence language -> runner key
+orbit.runbook.sessions.py = {              -- how `session` blocks run
+  cmd = "...",                             -- the program (one per session)
+  send = function(file, done) ... end,     -- text that runs the block's file, then prints done
+}
+orbit.process.capture(buf, sentinel, line, fold_over, file)
+  -- the process's next output, up to a line ending in sentinel, goes in
+  -- the current buffer before line (1-based); file is deleted after.
+  -- When it goes in, job.finished fires with command = sentinel.
+orbit.process.cancel_captures(first, last)  -- forget captures aimed at those lines
+buf:fold(first, last, closed)  buf:folds()  -- 1-based lines
+```
+Commands: `runbook.run`, `runbook.run_all` (`:runbook-all`),
+`shell.stream_into`, `shell.stop_into FIRST LAST`, `fold.create` (`zf`), `fold.toggle` (`za`),
+`fold.open`/`fold.close` (`zo`/`zc`), `fold.open_all`/`fold.close_all`
+(`zR`/`zM`).

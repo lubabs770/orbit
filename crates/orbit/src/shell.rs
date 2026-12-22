@@ -55,6 +55,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "shell.run_command",
         "run COMMAND [TEMPFILE] [N TOTAL] into this buffer's *run* buffer",
     ),
+    (
+        "shell.stop_into",
+        "stop streams going into lines FIRST..LAST of this buffer",
+    ),
+    (
+        "shell.stream_into",
+        "stream COMMAND's output in before LINE: shell.stream_into COMMAND LINE [TEMPFILE] [FOLD_OVER]",
+    ),
 ];
 
 /// Most output one job may add; past it the job is stopped.
@@ -79,6 +87,9 @@ enum Target {
         ends_with_newline: bool,
         /// Deleted when the job ends (the runner's temporary file).
         cleanup: Option<PathBuf>,
+        /// Fold the output, with the line above it, when it ends longer
+        /// than this many lines (runbooks).
+        fold_over: Option<usize>,
     },
     /// A linter: output parsed into diagnostics for `buf` at the end.
     Lint {
@@ -269,6 +280,8 @@ pub fn run(
             })
         }
         "shell.run_command" => run_command(rt, shell, args),
+        "shell.stream_into" => stream_into(rt, shell, args),
+        "shell.stop_into" => stop_into(rt, shell, args),
         _ => return None,
     })
 }
@@ -522,6 +535,7 @@ fn start_stream(
         run,
         ends_with_newline: true,
         cleanup: None,
+        fold_over: None,
     };
     sh.targets.insert(id, (buf, target));
     id
@@ -673,6 +687,83 @@ fn run_command(
     let id = start_stream(shell, out, mark, cmd, cwd, live, None);
     if let Some((_, Target::Stream { cleanup: c, .. })) = shell.borrow_mut().targets.get_mut(&id) {
         *c = cleanup;
+    }
+    Ok(())
+}
+
+/// Runbooks' back end: streams `args[0]` into this buffer before line
+/// `args[1]` (1-based), deletes `args[2]` afterwards, and folds the output
+/// with the line above it when it ends longer than `args[3]` lines.
+fn stream_into(
+    rt: &Runtime,
+    shell: &RefCell<Shell>,
+    args: &orbit_core::Args,
+) -> Result<(), String> {
+    let usage = "usage: shell.stream_into COMMAND LINE [TEMPFILE] [FOLD_OVER]";
+    let cmd = args
+        .first()
+        .filter(|c| !c.trim().is_empty())
+        .ok_or(usage)?
+        .clone();
+    let line: usize = args.get(1).and_then(|l| l.parse().ok()).ok_or(usage)?;
+    let cleanup = args.get(2).filter(|p| !p.is_empty()).map(PathBuf::from);
+    let fold_over = args.get(3).and_then(|n| n.parse().ok());
+    let mut ed = rt.editor.borrow_mut();
+    let buf = ed.buffer().id;
+    let cwd = buffer_cwd(&ed, buf);
+    let b = ed.buffers.get_mut(&buf).expect("current buffer");
+    let line = line.clamp(1, b.text.len_lines()) - 1;
+    let at = b.text.line_to_char(line);
+    let mark = b.marks.add(at, at);
+    drop(ed);
+    let id = start_stream(shell, buf, mark, cmd, cwd, true, None);
+    if let Some((
+        _,
+        Target::Stream {
+            cleanup: c,
+            fold_over: f,
+            ..
+        },
+    )) = shell.borrow_mut().targets.get_mut(&id)
+    {
+        *c = cleanup;
+        *f = fold_over;
+    }
+    Ok(())
+}
+
+/// Stops what still streams into lines `args[0]..=args[1]` (1-based) of
+/// this buffer: a runbook block run again replaces its output.
+fn stop_into(rt: &Runtime, shell: &RefCell<Shell>, args: &orbit_core::Args) -> Result<(), String> {
+    let usage = "usage: shell.stop_into FIRST LAST";
+    let line = |i: usize| {
+        args.get(i)
+            .and_then(|l| l.parse::<usize>().ok())
+            .ok_or(usage)
+    };
+    let (first, last) = (line(0)?, line(1)?);
+    let ed = rt.editor.borrow();
+    let b = ed.buffer();
+    let n = b.text.len_lines();
+    let from = b.text.line_to_char(first.saturating_sub(1).min(n - 1));
+    let to = b.text.line_to_char(last.min(n - 1));
+    let mut sh = shell.borrow_mut();
+    let old: Vec<JobId> = sh
+        .targets
+        .iter()
+        .filter(|(_, (_, t))| match t {
+            Target::Stream { buf, mark, .. } => {
+                *buf == b.id
+                    && b.marks
+                        .get(*mark)
+                        .is_some_and(|(s, _)| from <= s && s <= to)
+            }
+            _ => false,
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in old {
+        drop_target(&mut sh, id);
     }
     Ok(())
 }
@@ -920,11 +1011,13 @@ impl App {
                 run,
                 ends_with_newline,
                 cleanup,
+                fold_over,
                 ..
             } => {
                 if let Some(p) = cleanup {
                     let _ = std::fs::remove_file(p);
                 }
+
                 let mut tail = held;
                 if bytes > MAX_OUTPUT {
                     tail.push_str("\n[output stopped at 8 MiB]\n");
@@ -934,6 +1027,14 @@ impl App {
                 if !tail.is_empty() {
                     if let Some(r) = self.append_to_mark(buf, mark, &tail) {
                         revs.push(r);
+                    }
+                }
+                if let Some(n) = fold_over {
+                    let mut ed = self.rt.editor.borrow_mut();
+                    if let Some(b) = ed.buffers.get_mut(&buf) {
+                        if let Some((s, e)) = b.marks.get(mark) {
+                            b.fold_if_long(s, e, n);
+                        }
                     }
                 }
                 let run_revs = leave_run(&mut self.shell.borrow_mut(), run, revs);

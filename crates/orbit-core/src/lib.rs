@@ -4,6 +4,7 @@
 pub mod commands;
 pub mod diagnostics;
 pub mod editor;
+pub mod fold;
 pub mod graphemes;
 pub mod history;
 pub mod keymap;

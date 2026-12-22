@@ -446,8 +446,15 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
     let lnr_sel = base.patch(style(th.get("ui.linenr.selected")));
 
     // highlights for the visible lines
-    let first_line = v.scroll.0.min(total_lines.saturating_sub(1));
-    let last_line = (first_line + r.height as usize).min(t.len_lines());
+    let folds = b.closed_spans();
+    // never start inside a closed fold
+    let first_line = orbit_core::fold::shown(&folds, v.scroll.0.min(total_lines.saturating_sub(1)));
+    // past closed folds, the screen holds more lines than rows
+    let mut last_line = first_line;
+    for _ in 0..r.height {
+        last_line = orbit_core::fold::next_shown(&folds, last_line);
+    }
+    let last_line = last_line.min(t.len_lines());
     let byte_range = t.line_to_byte(first_line)..t.line_to_byte(last_line);
     // ponytail: linear scan of spans per char; an interval index if large files feel slow
     let spans = b
@@ -649,6 +656,21 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
         } else {
             1
         };
+        // a closed fold: its first line, a count, then the line after it
+        if let Some(last) = orbit_core::fold::span_from(&folds, line) {
+            let note = format!("  ⋯ {} lines", last - line);
+            let col = if opts.soft_wrap {
+                Some(x % tw as usize)
+            } else {
+                x.checked_sub(v.scroll.1)
+            };
+            let row_n = row + used as u16 - 1;
+            if let Some(c) = col.filter(|c| *c < tw as usize) {
+                let st = base.patch(style(th.get("comment")));
+                text(buf, tx + c as u16, r.y + row_n, tx + tw, &note, st);
+            }
+            line = last;
+        }
         row += used as u16;
         line += 1;
     }
@@ -693,6 +715,17 @@ mod tests {
         assert_eq!(r[1].trim_end(), " 2 world");
         assert!(r[3].starts_with(" NOR "), "{:?}", r[3]);
         assert!(r[3].ends_with("1:1 "), "{:?}", r[3]);
+    }
+
+    #[test]
+    fn a_closed_fold_shows_one_line_and_a_count() {
+        let mut ed = editor("#[a|]#\nb\nc\nd\ne");
+        let id = ed.buffer().id;
+        ed.buffers.get_mut(&id).unwrap().add_fold(1, 3, true);
+        let r = rows(&render(&ed, 20, 5, None));
+        assert_eq!(r[0].trim_end(), " 1 a");
+        assert_eq!(r[1].trim_end(), " 2 b  ⋯ 2 lines");
+        assert_eq!(r[2].trim_end(), " 5 e");
     }
 
     #[test]

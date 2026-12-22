@@ -50,6 +50,8 @@ Helix's keymap: select first, then act. Every key runs a named command, and
 | `! \|` | insert a command's output; pipe selections through a command |
 | `<space>r`, `<C-c>` | run the file or selection; stop this buffer's jobs |
 | `-`, `orbit .`, `:branches` | a folder (or git branches) as text: edit names, delete and add lines, `:w` applies |
+| `<space>r` in markdown, `:runbook-all` | run a code block; its output goes in a block below, folded when long |
+| `zf za zo zc zR zM` | folds |
 | `:term [cmd]`, `<space>e` | a program (REPL, server, shell) in a buffer; send the line or selection to the file's REPL |
 | `K gd gr <space>a <space>R` | language servers: docs, definition, references, code actions, rename (`orbit --health`) |
 | `ms( md( mr([ mi( mm` | surround: add, delete, replace, select inside, match |

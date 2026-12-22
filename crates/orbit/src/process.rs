@@ -58,7 +58,9 @@ const ECHO_WAIT: Duration = Duration::from_secs(1);
 const BACKLOG: usize = 1024;
 
 enum Msg {
-    Out(BufferId, Vec<u8>),
+    /// Output, and when it arrived (the echo window counts from then, not
+    /// from when the editor got round to it).
+    Out(BufferId, Vec<u8>, Instant),
     Exit(BufferId, Result<i32, String>),
 }
 
@@ -87,6 +89,45 @@ struct Proc {
     history: Vec<String>,
     hist: Option<usize>,
     exited: bool,
+    /// Output wanted elsewhere (runbook sessions), in order.
+    captures: std::collections::VecDeque<Capture>,
+}
+
+/// What a capture got, waiting for its buffer to leave insert mode.
+type Held = (Capture, String);
+
+/// Output to collect until a line ending in `sentinel`, then insert at
+/// `mark` in `target` (folded with the line above when longer than
+/// `fold_over` lines).
+struct Capture {
+    sentinel: String,
+    text: String,
+    target: BufferId,
+    mark: u64,
+    fold_over: usize,
+    /// Deleted once delivered (the block's temporary file).
+    cleanup: Option<std::path::PathBuf>,
+}
+
+/// Splits `text` at the first line ending in `sentinel`: (the output
+/// before it, what came after). Output with no final newline (`printf
+/// hi`) shares the sentinel's line; it's kept, with a newline added.
+fn split_at_sentinel(text: &str, sentinel: &str) -> Option<(String, String)> {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end();
+        if line.ends_with('\n') && body.ends_with(sentinel) {
+            let mut out = text[..start].to_string();
+            let before = &body[..body.len() - sentinel.len()];
+            if !before.is_empty() {
+                out.push_str(before);
+                out.push('\n');
+            }
+            return Some((out, text[start + line.len()..].to_string()));
+        }
+        start += line.len();
+    }
+    None
 }
 
 pub struct Procs {
@@ -95,6 +136,7 @@ pub struct Procs {
     rx: Receiver<Msg>,
     wake: Arc<dyn Fn() + Send + Sync>,
     woken: Arc<AtomicBool>,
+    held: Vec<Held>,
 }
 
 impl Default for Procs {
@@ -106,6 +148,7 @@ impl Default for Procs {
             rx,
             wake: Arc::new(|| {}),
             woken: Arc::new(AtomicBool::new(false)),
+            held: Vec::new(),
         }
     }
 }
@@ -472,7 +515,10 @@ impl Procs {
                 loop {
                     match r.read(&mut chunk) {
                         Ok(n) if n > 0 => {
-                            if tx.send(Msg::Out(buf, chunk[..n].to_vec())).is_err() {
+                            if tx
+                                .send(Msg::Out(buf, chunk[..n].to_vec(), Instant::now()))
+                                .is_err()
+                            {
                                 break;
                             }
                             wake();
@@ -521,6 +567,7 @@ impl Procs {
                 history: Vec::new(),
                 hist: None,
                 exited: false,
+                captures: Default::default(),
             },
         );
         Ok(buf)
@@ -637,6 +684,63 @@ impl Procs {
         Ok(())
     }
 
+    /// Collects `buf`'s next output up to a line ending in `sentinel` and
+    /// inserts it in the current buffer before line `line` (0-based).
+    pub fn capture(
+        &mut self,
+        ed: &mut Editor,
+        buf: BufferId,
+        sentinel: &str,
+        line: usize,
+        fold_over: usize,
+        cleanup: Option<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let p = self.procs.get_mut(&buf).ok_or("not a process buffer")?;
+        if p.exited {
+            return Err("the program has exited".into());
+        }
+        let target = ed.buffer_mut();
+        let at = target
+            .text
+            .line_to_char(line.min(target.text.len_lines() - 1));
+        let mark = target.marks.add(at, at);
+        p.captures.push_back(Capture {
+            sentinel: sentinel.to_string(),
+            text: String::new(),
+            target: target.id,
+            mark,
+            fold_over,
+            cleanup,
+        });
+        Ok(())
+    }
+
+    /// Forgets captures waiting to go in `target` between chars `from` and
+    /// `to` (a block run again replaces its output).
+    pub fn cancel_captures(&mut self, ed: &Editor, target: BufferId, from: usize, to: usize) {
+        let Some(b) = ed.buffers.get(&target) else {
+            return;
+        };
+        let inside = |c: &Capture| {
+            c.target == target
+                && b.marks
+                    .get(c.mark)
+                    .is_some_and(|(s, _)| from <= s && s <= to)
+        };
+        for p in self.procs.values_mut() {
+            p.captures.retain(|c| {
+                let drop = inside(c);
+                if drop {
+                    if let Some(f) = &c.cleanup {
+                        let _ = std::fs::remove_file(f);
+                    }
+                }
+                !drop
+            });
+        }
+        self.held.retain(|(c, _)| !inside(c));
+    }
+
     /// Ctrl-c (`interrupt`) or Ctrl-d.
     pub fn control(&mut self, buf: BufferId, interrupt: bool) -> Result<(), String> {
         let p = self.procs.get_mut(&buf).ok_or("not a process buffer")?;
@@ -686,31 +790,54 @@ impl Procs {
                 }
             }
         }
-        let start = Instant::now();
         let mut any = !closed.is_empty();
+        // output held while you typed goes in once insert mode ends
+        for (c, out) in std::mem::take(&mut self.held) {
+            any |= place(ed, &mut self.held, c, out);
+        }
+        let start = Instant::now();
         while start.elapsed() < POLL_BUDGET {
             let Ok(msg) = self.rx.try_recv() else {
                 return any;
             };
             any = true;
             match msg {
-                Msg::Out(buf, bytes) => {
+                Msg::Out(buf, bytes, at) => {
                     let Some(p) = self.procs.get_mut(&buf) else {
                         continue;
                     };
                     let text = decode(&mut p.partial, &bytes);
                     let text = p.strip.feed(&text);
-                    if p.echo_at.elapsed() > ECHO_WAIT {
+                    if at.saturating_duration_since(p.echo_at) > ECHO_WAIT {
                         p.echo.clear();
                     }
                     let text = eat_echo(&mut p.echo, &text);
                     insert_output(ed, buf, p.mark, &text);
+                    let mut more = text;
+                    while let Some(c) = p.captures.front_mut() {
+                        c.text.push_str(&more);
+                        let Some((out, rest)) = split_at_sentinel(&c.text, &c.sentinel) else {
+                            break;
+                        };
+                        let c = p.captures.pop_front().expect("front exists");
+                        place(ed, &mut self.held, c, out);
+                        more = rest;
+                    }
                 }
                 Msg::Exit(buf, code) => {
                     let Some(p) = self.procs.get_mut(&buf) else {
                         continue;
                     };
                     p.exited = true;
+                    // what sessions were waiting for won't come now
+                    for mut c in std::mem::take(&mut p.captures) {
+                        let mut out = std::mem::take(&mut c.text);
+                        if !out.is_empty() && !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                        out.push_str("[session ended]\n");
+                        place(ed, &mut self.held, c, out);
+                    }
                     let note = match code {
                         Ok(c) => format!("[exited {c}]\n"),
                         Err(e) => format!("[exited: {e}]\n"),
@@ -735,6 +862,53 @@ impl Procs {
         (self.wake)();
         any
     }
+}
+
+/// Puts captured output in its place now, or holds it while its buffer
+/// is in the middle of an insert (so it doesn't join your undo step).
+/// Returns whether it went in.
+fn place(ed: &mut Editor, held: &mut Vec<Held>, c: Capture, out: String) -> bool {
+    if ed
+        .buffers
+        .get(&c.target)
+        .is_some_and(|b| b.history.in_group())
+    {
+        held.push((c, out));
+        return false;
+    }
+    deliver(ed, &c, &out);
+    true
+}
+
+/// Puts captured output in its place, folding it when long.
+fn deliver(ed: &mut Editor, c: &Capture, out: &str) {
+    if let Some(f) = &c.cleanup {
+        let _ = std::fs::remove_file(f);
+    }
+    let Some(b) = ed.buffers.get(&c.target) else {
+        return;
+    };
+    let Some((at, _)) = b.marks.get(c.mark) else {
+        return;
+    };
+    // a lone \r starts its line over (progress bars): keep what's left
+    let out: String = out
+        .split_inclusive('\n')
+        .map(|l| match l.trim_end_matches('\n').rfind('\r') {
+            Some(i) => &l[i + 1..],
+            None => l,
+        })
+        .collect();
+    let txn = Transaction::change(&b.text, [(at, at, Some(out.clone()))]);
+    ed.apply_to_buffer(c.target, txn);
+    let b = ed.buffers.get_mut(&c.target).expect("exists");
+    b.marks.remove(c.mark);
+    b.fold_if_long(at, at + out.chars().count(), c.fold_over);
+    ed.events.push(orbit_core::EditorEvent::JobFinished {
+        buffer: c.target,
+        command: c.sentinel.clone(),
+        code: 0,
+    });
 }
 
 /// Puts the cursor at `pos` in the window showing `buf`: the focused one
@@ -886,6 +1060,45 @@ pub fn lua_api(rt: &Runtime, procs: &Rc<RefCell<Procs>>) -> mlua::Result<()> {
             r.map_err(mlua::Error::runtime)
         })?,
     )?;
+    let (ed, p) = (Rc::downgrade(&rt.editor), procs.clone());
+    t.set(
+        "capture",
+        lua.create_function(
+            move |_,
+                  (buf, sentinel, line, fold_over, file): (
+                BufferId,
+                String,
+                usize,
+                Option<usize>,
+                Option<String>,
+            )| {
+                let ed = ed.upgrade().ok_or_else(gone)?;
+                let r = p.borrow_mut().capture(
+                    &mut ed.borrow_mut(),
+                    buf,
+                    &sentinel,
+                    line.saturating_sub(1),
+                    fold_over.unwrap_or(usize::MAX),
+                    file.filter(|f| !f.is_empty()).map(Into::into),
+                );
+                r.map_err(mlua::Error::runtime)
+            },
+        )?,
+    )?;
+    let (ed, p) = (Rc::downgrade(&rt.editor), procs.clone());
+    t.set(
+        "cancel_captures",
+        lua.create_function(move |_, (first, last): (usize, usize)| {
+            let ed = ed.upgrade().ok_or_else(gone)?;
+            let ed = ed.borrow();
+            let b = ed.buffer();
+            let n = b.text.len_lines();
+            let from = b.text.line_to_char(first.saturating_sub(1).min(n - 1));
+            let to = b.text.line_to_char(last.min(n - 1));
+            p.borrow_mut().cancel_captures(&ed, b.id, from, to);
+            Ok(())
+        })?,
+    )?;
     let p = procs.clone();
     t.set(
         "list",
@@ -934,6 +1147,25 @@ mod tests {
         let mut echo = "ls\n".to_string();
         assert_eq!(eat_echo(&mut echo, "error\n"), "error\n");
         assert!(echo.is_empty(), "a mismatch stops looking");
+    }
+
+    #[test]
+    fn sentinel_splits_on_a_whole_line() {
+        let s = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(
+            split_at_sentinel("a\nb\n<<s>>\nrest", "<<s>>"),
+            s("a\nb\n", "rest")
+        );
+        assert_eq!(
+            split_at_sentinel("a\n<<s>>", "<<s>>"),
+            None,
+            "wait for the newline"
+        );
+        assert_eq!(
+            split_at_sentinel("hello<<s>>\n", "<<s>>"),
+            s("hello\n", ""),
+            "printf hello"
+        );
     }
 
     #[test]

@@ -22,10 +22,42 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
         motion(e, |t, r, n, x| movement::move_horizontal(t, r, true, n, x))
     }),
     ("move.up", "move up", |e, _| {
-        motion(e, |t, r, n, x| movement::move_vertical(t, r, false, n, x))
+        motion(e, |t, r, n, x| movement::move_vertical(t, r, false, n, x))?;
+        step_over_folds(e, false)
     }),
     ("move.down", "move down", |e, _| {
-        motion(e, |t, r, n, x| movement::move_vertical(t, r, true, n, x))
+        motion(e, |t, r, n, x| movement::move_vertical(t, r, true, n, x))?;
+        step_over_folds(e, true)
+    }),
+    ("fold.create", "fold the selected lines", |e, _| {
+        let t = e.text().clone();
+        let ranges: Vec<_> = e.selection().iter().copied().collect();
+        let buf = e.buffer_mut();
+        for r in ranges {
+            let first = t.char_to_line(r.from());
+            let last = t.char_to_line(r.to().saturating_sub(1).max(r.from()));
+            buf.add_fold(first, last, true);
+        }
+        let first = t.char_to_line(e.selection().primary().from());
+        e.set_selection(Selection::point(t.line_to_char(first)));
+        Ok(())
+    }),
+    ("fold.toggle", "open or close the fold here", |e, _| {
+        fold_here(e, None)
+    }),
+    ("fold.open", "open the fold here", |e, _| {
+        fold_here(e, Some(false))
+    }),
+    ("fold.close", "close the fold here", |e, _| {
+        fold_here(e, Some(true))
+    }),
+    ("fold.open_all", "open every fold", |e, _| {
+        e.buffer_mut().set_all_folds(false);
+        Ok(())
+    }),
+    ("fold.close_all", "close every fold", |e, _| {
+        e.buffer_mut().set_all_folds(true);
+        Ok(())
     }),
     ("move.word.next_start", "next word start", |e, _| {
         word(e, WordTarget::NextStart)
@@ -381,6 +413,12 @@ pub const NORMAL_KEYS: &[(&str, &str)] = &[
     ("<end>", "move.line.end"),
     ("gs", "move.line.first_nonblank"),
     ("gg", "goto.file.start"),
+    ("zf", "fold.create"),
+    ("zo", "fold.open"),
+    ("zc", "fold.close"),
+    ("za", "fold.toggle"),
+    ("zR", "fold.open_all"),
+    ("zM", "fold.close_all"),
     ("ge", "goto.file.end"),
     ("G", "goto.line"),
     ("f", "find.next_char"),
@@ -469,6 +507,48 @@ fn motion(e: &mut Editor, f: impl Fn(RopeSlice, Range, usize, bool) -> Range) ->
     let t = e.text().clone();
     let s = e.selection().transform(|r| f(t.slice(..), r, n, extend));
     e.set_selection(s);
+    Ok(())
+}
+
+/// After moving up or down: a cursor inside a closed fold keeps going, so
+/// a fold counts as one line.
+fn step_over_folds(e: &mut Editor, down: bool) -> R {
+    if e.buffer().folds.is_empty() {
+        return Ok(());
+    }
+    let extend = e.mode == Mode::Select;
+    let t = e.text().clone();
+    let spans = e.buffer().closed_spans();
+    let s = e.selection().transform(|mut r| {
+        let line = |r: Range| t.char_to_line(r.cursor(t.slice(..)));
+        while crate::fold::shown(&spans, line(r)) != line(r) {
+            let next = movement::move_vertical(t.slice(..), r, down, 1, extend);
+            if line(next) == line(r) {
+                break;
+            }
+            r = next;
+        }
+        r
+    });
+    e.set_selection(s);
+    Ok(())
+}
+
+/// The fold at the cursor's line, after closing it puts the cursor on its
+/// first line.
+fn fold_here(e: &mut Editor, closed: Option<bool>) -> R {
+    let t = e.text().clone();
+    let line = t.char_to_line(e.selection().primary().cursor(t.slice(..)));
+    if !e.buffer_mut().set_fold(line, closed) {
+        return Err("no fold here".into());
+    }
+    if e.buffer().hidden(line) {
+        let first = (0..line)
+            .rev()
+            .find(|l| !e.buffer().hidden(*l))
+            .unwrap_or(0);
+        e.set_selection(Selection::point(t.line_to_char(first)));
+    }
     Ok(())
 }
 
