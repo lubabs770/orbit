@@ -82,6 +82,9 @@ orbit.command.define("run", function()
   local buf, view = orbit.buffer.current(), orbit.view.current()
   local path = buf:path()
   local ext = path and path:match("%.([%w_]+)$")
+  if (ext == "md" or ext == "markdown" or buf:language() == "markdown") and orbit.runbook then
+    return orbit.command.run("runbook.run")
+  end
   if ext == "lua" or buf:language() == "lua" then
     for _, code in ipairs(chunks(buf, view)) do run_lua(code) end
     return

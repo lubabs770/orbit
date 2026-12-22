@@ -1066,6 +1066,7 @@ impl Editor {
             "process-kill" => "process.kill",
             "repl-attach" => return Ok(whole_rest("repl.attach")),
             "branches" => "git.branches",
+            "runbook-all" => "runbook.run_all",
             "jobs" => "shell.jobs",
             "health" | "checkhealth" => "health",
             "format" | "fmt" => "lsp.format",
