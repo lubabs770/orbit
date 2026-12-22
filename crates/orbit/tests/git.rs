@@ -154,7 +154,7 @@ fn inline_blame_when_asked() {
     app.rt
         .exec("orbit.option.set('git_blame_inline', true)", "t")
         .unwrap();
-    app.open_files(&[file.clone()]);
+    app.open_files(std::slice::from_ref(&file));
     assert!(app.wait_until(T, |a| a.rt.editor.borrow().buffer().blame.len() == 5));
     let b = app.rt.editor.borrow().buffer().blame.clone();
     assert!(
