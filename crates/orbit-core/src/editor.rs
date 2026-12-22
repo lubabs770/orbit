@@ -1050,6 +1050,7 @@ impl Editor {
             "cd" => return Ok(whole_rest("shell.cd")),
             "term" | "proc" | "process" => return Ok(whole_rest("process.open")),
             "process-kill" => "process.kill",
+            "repl-attach" => return Ok(whole_rest("repl.attach")),
             "jobs" => "shell.jobs",
             "health" | "checkhealth" => "health",
             "format" | "fmt" => "lsp.format",

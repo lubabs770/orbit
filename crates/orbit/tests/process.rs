@@ -155,9 +155,18 @@ fn real_repls_smoke() {
     wait_text(&a, ">>> ");
     feed(&a, "6*7<ret>");
     wait_text(&a, "42\n>>> ");
+    a.rt.exec(
+        "orbit.process.send(orbit.buffer.current().id, 'def f():\\n    return 5\\n')",
+        "=t",
+    )
+    .unwrap();
+    feed(&a, "f()<ret>");
+    wait_text(&a, "5\n>>> ");
+    std::thread::sleep(Duration::from_millis(300));
+    a.poll();
     println!("python3 transcript: {:?}", text(&a));
     let b = app();
-    open(&b, "");
+    open(&b, "sh -i");
     std::thread::sleep(Duration::from_millis(800));
     b.poll();
     feed(&b, "echo hi-$((1+2))<ret>");
@@ -176,4 +185,72 @@ fn a_carriage_return_redraws_the_line() {
     );
     wait_text(&a, "[exited 0]");
     assert_eq!(text(&a), "done\n[exited 0]\n");
+}
+
+fn source(app: &App, name: &str, text: &str) {
+    let mut ed = app.rt.editor.borrow_mut();
+    let b = ed.new_buffer(
+        orbit_core::Rope::from_str(text),
+        Some(std::path::PathBuf::from(name)),
+    );
+    ed.show_buffer(b);
+    ed.set_selection(orbit_core::Selection::point(0));
+}
+
+fn process_text(app: &App) -> Option<String> {
+    let ed = app.rt.editor.borrow();
+    let b = ed
+        .buffers
+        .values()
+        .find(|b| b.kind.as_deref() == Some("process"))?;
+    Some(b.text.to_string())
+}
+
+#[test]
+fn space_e_sends_the_line_to_the_languages_repl() {
+    let a = app();
+    a.rt.exec("orbit.repl.txt = 'cat'", "=test").unwrap();
+    source(&a, "notes.txt", "first line\nsecond\n");
+    feed(&a, "<space>e");
+    assert_eq!(
+        a.rt.editor.borrow().buffer().name(),
+        "notes.txt",
+        "focus stays in the file"
+    );
+    let ok = a.wait_until(Duration::from_secs(10), |a| {
+        process_text(a).as_deref() == Some("first line\nfirst line\n")
+    });
+    assert!(ok, "{:?}", process_text(&a));
+    feed(&a, "j<space>e");
+    let ok = a.wait_until(Duration::from_secs(10), |a| {
+        process_text(a).is_some_and(|t| t.ends_with("second\nsecond\n"))
+    });
+    assert!(ok, "the same REPL is reused: {:?}", process_text(&a));
+    assert_eq!(a.procs.borrow().list().len(), 1);
+}
+
+#[test]
+fn space_e_runs_lua_inside_orbit() {
+    let a = app();
+    source(&a, "x.lua", "from_repl = 6 * 7\n");
+    feed(&a, "<space>e");
+    let v: i64 = a.rt.lua.globals().get("from_repl").unwrap();
+    assert_eq!(v, 42);
+    assert!(a.procs.borrow().list().is_empty());
+}
+
+#[test]
+fn repl_attach_points_a_file_at_a_process_buffer() {
+    let a = app();
+    source(&a, "q.sql", "select 1;\n");
+    feed(&a, "<space>e");
+    let msg = a.rt.editor.borrow().last_message().unwrap().text.clone();
+    assert!(msg.contains("orbit.repl.sql"), "{msg}");
+    a.rt.exec("orbit.process.open('cat', { focus = false })", "=t")
+        .unwrap();
+    feed(&a, ":repl-attach<ret><space>e");
+    let ok = a.wait_until(Duration::from_secs(10), |a| {
+        process_text(a).as_deref() == Some("select 1;\nselect 1;\n")
+    });
+    assert!(ok, "{:?}", process_text(&a));
 }
