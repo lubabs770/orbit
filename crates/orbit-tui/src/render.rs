@@ -138,9 +138,26 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
         let panel = Rect::new(area.x, area.y + edit_h, area.width, h);
         let pst = base.patch(style(th.get("ui.popup")));
         fill(buf, panel, pst);
-        let border = base.patch(style(th.get("ui.popup.border")));
-        for x in panel.x..panel.x + panel.width {
-            put(buf, x, panel.y, "─", border);
+        // a bar like the statusline on top, naming what the keys follow:
+        // the keys typed so far, or the command being completed
+        let bar = base.patch(style(th.get("ui.statusline")));
+        fill(buf, Rect::new(panel.x, panel.y, panel.width, 1), bar);
+        let title = if ed.prompt.is_some() {
+            "tab for the next match".to_string()
+        } else {
+            let keys: Vec<String> = ed.pending_keys.iter().map(|k| k.to_string()).collect();
+            keys.concat()
+        };
+        if !title.is_empty() {
+            let label = bar.patch(style(th.get("ui.statusline.mode")));
+            text(
+                buf,
+                panel.x + 1,
+                panel.y,
+                panel.x + panel.width,
+                &format!(" {title} "),
+                label,
+            );
         }
         let key = pst.patch(style(th.get("ui.help.key")));
         for (i, (k, d)) in items.iter().enumerate() {
@@ -462,8 +479,11 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
         th.try_get("ui.cursor.primary")
             .unwrap_or(th.get("ui.cursor").with(theme::modifier::REVERSED)),
     );
-    let lnr = base.patch(style(th.get("ui.linenr")));
-    let lnr_sel = base.patch(style(th.get("ui.linenr.selected")));
+    // the gutter is its own strip (`ui.gutter`), numbers and marks on it
+    let gut = base.patch(style(th.get("ui.gutter")));
+    fill(buf, Rect::new(r.x, r.y, gutter_w, r.height), gut);
+    let lnr = gut.patch(style(th.get("ui.linenr")));
+    let lnr_sel = gut.patch(style(th.get("ui.linenr.selected")));
 
     // highlights for the visible lines
     let folds = b.closed_spans();
@@ -483,8 +503,9 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
         .map(|s| s.highlights(&b.text, byte_range))
         .unwrap_or_default();
 
-    // diagnostics: a sign in the gutter's first column, underlines, and
-    // messages after the line (per the `diagnostics` option)
+    // diagnostics: the line number in the severity's colour (a letter in
+    // the gutter without numbers), underlines, and messages after the line
+    // (per the `diagnostics` option)
     let diag_mode = opts.diagnostics.as_str();
     let worst = b.worst_per_line(first_line..last_line.max(first_line + 1));
     let first_char = t.line_to_char(first_line);
@@ -506,6 +527,7 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
     while row < r.height && line < total_lines.max(1) {
         let y = r.y + row;
         // gutter
+        let line_diag = worst.iter().find(|(l, _)| *l == line).map(|(_, d)| *d);
         if opts.line_numbers != LineNumbers::Off {
             let n = match opts.line_numbers {
                 LineNumbers::Relative if line != cursor_line => line.abs_diff(cursor_line),
@@ -517,20 +539,33 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             } else {
                 lnr
             };
+            // no sign glyph: ▲ and ● are drawn two cells wide by some
+            // terminals and spill over the number
+            let st = match line_diag {
+                Some(d) => st
+                    .patch(style(th.get(d.severity.scope())))
+                    .add_modifier(Modifier::BOLD),
+                None => st,
+            };
             text(buf, r.x + 1, y, tx, &s, st);
         }
-        let line_diag = worst.iter().find(|(l, _)| *l == line).map(|(_, d)| *d);
         if let Some((_, _, h)) = hunks.iter().find(|(f, l, _)| *f <= line && line <= *l) {
             let mark = match h.kind {
                 orbit_core::diagnostics::HunkKind::Removed => "▔",
                 _ => "▎",
             };
-            let st = base.patch(style(th.get(h.kind.scope())));
+            let st = gut.patch(style(th.get(h.kind.scope())));
             put(buf, r.x + gutter_w - 1, y, mark, st);
         }
-        if let Some(d) = line_diag {
-            let st = base.patch(style(th.get(d.severity.scope())));
-            put(buf, r.x, y, d.severity.sign(), st);
+        if let (Some(d), LineNumbers::Off) = (line_diag, opts.line_numbers) {
+            let st = gut.patch(style(th.get(d.severity.scope())));
+            let letter = match d.severity {
+                orbit_core::diagnostics::Severity::Error => "E",
+                orbit_core::diagnostics::Severity::Warning => "W",
+                orbit_core::diagnostics::Severity::Info => "I",
+                orbit_core::diagnostics::Severity::Hint => "H",
+            };
+            put(buf, r.x, y, letter, st);
         }
         if line >= t.len_lines() {
             break;
@@ -861,9 +896,17 @@ mod tests {
             ("f".to_string(), "files".to_string()),
             ("b".to_string(), "buffers".to_string()),
         ];
-        let r = rows(&render(&ed, 30, 8, Some(items)));
-        // panel: separator line + one row of items, right above the statusline
-        assert_eq!(r[5], "─".repeat(30));
+        let mut ed = ed;
+        ed.pending_keys = orbit_core::Key::parse_seq("<space>").unwrap();
+        let buf = render(&ed, 30, 8, Some(items));
+        let r = rows(&buf);
+        // panel: a bar like the statusline, naming the keys typed, then the
+        // items, right above the statusline
+        assert!(r[5].starts_with("  <space> "), "{:?}", r[5]);
+        assert_eq!(
+            buf.cell((29, 5)).unwrap().style(),
+            buf.cell((29, 7)).unwrap().style()
+        );
         assert!(
             r[6].contains("f  files") && r[6].contains("b  buffers"),
             "{:?}",
@@ -922,8 +965,17 @@ mod tests {
                 message: "no foo".into(),
             }],
         );
-        let r = rows(&render(&ed, 30, 4, None));
-        assert!(r[1].starts_with("●2 foo();  no foo"), "{:?}", r[1]);
+        let buf = render(&ed, 30, 4, None);
+        let r = rows(&buf);
+        // the number takes the error's colour; no glyph next to it
+        assert!(r[1].starts_with(" 2 foo();  no foo"), "{:?}", r[1]);
+        let red = style(ed.theme.get("error")).fg;
+        assert_eq!(buf.cell((1, 1)).unwrap().fg, red.unwrap_or(Color::Reset));
+        assert_ne!(buf.cell((1, 0)).unwrap().fg, buf.cell((1, 1)).unwrap().fg);
+        // without numbers, a letter marks the line
+        ed.options.line_numbers = LineNumbers::Off;
+        assert!(rows(&render(&ed, 30, 4, None))[1].starts_with("E foo();"));
+        ed.options.line_numbers = LineNumbers::Absolute;
         ed.options.diagnostics = "sign".into();
         let r = rows(&render(&ed, 30, 4, None));
         assert!(!r[1].contains("no foo"));

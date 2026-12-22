@@ -137,6 +137,20 @@ fn completion_pops_up_as_you_type_and_tab_accepts() {
 }
 
 #[test]
+fn esc_with_the_list_open_closes_it_and_leaves_insert_mode() {
+    let (app, d) = app("\n");
+    feed(&app, "ial");
+    assert!(app.wait_until(T, |a| !popup(a).is_empty()), "list opened");
+    feed(&app, "<esc>");
+    assert!(popup(&app).is_empty());
+    assert_eq!(app.rt.editor.borrow().mode, orbit_core::Mode::Normal);
+    // so :wq saves and quits instead of being typed
+    feed(&app, ":wq<ret>");
+    assert_eq!(std::fs::read_to_string(d.join("x.fk")).unwrap(), "al\n");
+    assert!(app.rt.editor.borrow().should_quit);
+}
+
+#[test]
 fn rename_changes_every_occurrence_in_one_undo_step() {
     let (app, _d) = app("foo\nfoo bar foo\n");
     feed(&app, ":rename baz<ret>");

@@ -149,6 +149,9 @@ open, `<esc>` to cancel. To use your own `fzf` for matching, set
 
 Every key runs a named command, and `:` accepts any command name, so
 `:move.down` works like `j`. `orbit ctl commands` lists them all.
+`Tab` completes the command name, or the path after `:e`, `:w`, `:cd` and
+`:source`; with several matches it fills in what they share, then steps
+through them (`Shift-Tab` goes back), listed in the panel below.
 
 Press `<space>` and wait: a panel lists what can follow. The delay is
 `which_key_delay_ms` (400 by default); `which_key = false` turns it off.
@@ -166,6 +169,10 @@ Orbit ships 36 themes ported from Helix, plus `terminal`, which uses your
 terminal's own 16 colours and background, so Orbit matches whatever your
 terminal is set to. Your own themes go in `~/.config/orbit/themes/` in
 Helix's format; `inherits = "onedark"` extends an existing one.
+
+Syntax highlighting is built in (tree-sitter) for Rust, C, C++, Go, Python,
+Lua, JavaScript, TypeScript and TSX, Bash, HTML, CSS, JSON, TOML, YAML and
+Markdown, including code blocks inside Markdown.
 
 ## 9. Configuration
 
@@ -418,12 +425,14 @@ what is found and the command to install what isn't.
 | `<space>k` | the full messages on this line |
 | `:lsp-restart` | restart the servers |
 
-**Diagnostics** show as a sign in the gutter and an underline; errors also
-show their message at the end of the line. Change it:
+**Diagnostics** colour the line number (red for an error, yellow for a
+warning; with line numbers off, a letter `E W I H` marks the line) and
+underline the code; errors also show their message at the end of the line.
+Change it:
 
 ```lua
-orbit.option.set("diagnostics", "sign")    -- gutter sign only
-orbit.option.set("diagnostics", "default") -- sign + underline, errors at line end
+orbit.option.set("diagnostics", "sign")    -- the gutter only
+orbit.option.set("diagnostics", "default") -- gutter + underline, errors at line end
 orbit.option.set("diagnostics", "inline")  -- every message at its line end
 ```
 

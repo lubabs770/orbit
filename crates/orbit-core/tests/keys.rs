@@ -478,3 +478,68 @@ fn prompts_remember_what_was_entered() {
     feed(&mut ed, "<up><ret>");
     assert_eq!(ed.options.tab_width, 4);
 }
+
+#[test]
+fn tab_completes_commands_at_the_colon_prompt() {
+    let mut ed = editor("#[a|]#bc\n");
+    let input = |ed: &orbit_core::Editor| ed.prompt.as_ref().unwrap().input.clone();
+    // one match: completed, with a space for the argument
+    feed(&mut ed, ":them<tab>");
+    assert_eq!(input(&ed), "theme ");
+    feed(&mut ed, "<esc>");
+    // several: their shared start, then each in turn, Shift-Tab back
+    feed(&mut ed, ":recov<tab>");
+    assert_eq!(input(&ed), "recover");
+    let n = ed.prompt.as_ref().unwrap().matches.len();
+    assert!(n >= 2, "recover and recover-clear, at least");
+    feed(&mut ed, "<tab>");
+    let first = input(&ed);
+    feed(&mut ed, "<tab><S-tab>");
+    assert_eq!(input(&ed), first);
+    // typing ends the round
+    feed(&mut ed, "x");
+    assert!(ed.prompt.as_ref().unwrap().matches.is_empty());
+    feed(&mut ed, "<esc>");
+    // command names too, not only the short words
+    feed(&mut ed, ":file.sa<tab>");
+    assert_eq!(input(&ed), "file.save ");
+}
+
+#[test]
+fn every_tab_completed_word_is_a_command() {
+    let mut ed = editor("#[a|]#\n");
+    feed(&mut ed, ":<tab>");
+    let all = ed.prompt.as_ref().unwrap().matches.clone();
+    assert!(all.len() > 30);
+    for (w, _) in all {
+        assert!(ed.parse_ex(&w).is_ok(), "{w} doesn't parse");
+    }
+}
+
+#[test]
+fn tab_completes_paths_after_edit() {
+    let dir = std::env::temp_dir().join(format!("orbit-tabpath-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("main.rs"), "").unwrap();
+    std::fs::write(dir.join(".hidden"), "").unwrap();
+    let d = dir.display().to_string();
+    let mut ed = editor("#[a|]#\n");
+    feed(&mut ed, &format!(":e {d}/ma<tab>"));
+    assert_eq!(ed.prompt.as_ref().unwrap().input, format!("e {d}/main.rs"));
+    feed(&mut ed, "<esc>");
+    feed(&mut ed, &format!(":e {d}/<tab>"));
+    let m: Vec<String> = ed
+        .prompt
+        .as_ref()
+        .unwrap()
+        .matches
+        .iter()
+        .map(|m| m.0.clone())
+        .collect();
+    assert_eq!(
+        m,
+        vec![format!("{d}/main.rs"), format!("{d}/src/")],
+        "no hidden files"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
