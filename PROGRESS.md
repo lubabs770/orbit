@@ -37,8 +37,12 @@ Guide: docs/user-guide.md. Example plugins: examples/.
 3. ~~M3 decisions~~ **resolved 2026-12-21** (in person): decision log at
    the top of docs/superpowers/specs/M3-proposal.md. All as recommended,
    except: diagnostics display modes are all configurable, and MCP allows
-   everything (shell included) by default. Building now: M3a (LSP) on
-   branch `m3a`, then M3b, then M3c, one PR each, none merged by me.
+   everything (shell included) by default. One PR each, none merged by me:
+   - **M3a: PR #2** (language servers, diagnostics, completion, format on
+     save, `orbit --health`), stacked on #1: merge #1 first, then retarget
+     #2 to main. 11 tests against a fake server, smoke-tested on real
+     clangd, opus review applied (9 fixes).
+   - M3b (auto-pairs, surround on `m`, git) and M3c (MCP): in progress.
 4. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
    release with Linux, macOS and Windows archives. Packaging steps
    (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
