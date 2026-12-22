@@ -10,6 +10,9 @@ fn main() {
     if let Some(ctl) = cli.ctl {
         std::process::exit(orbit::ctl::main(&ctl));
     }
+    if let Some(mcp) = cli.mcp {
+        std::process::exit(orbit::mcp::main(&mcp));
+    }
     if cli.help {
         println!("{}", orbit::cli::HELP);
         return;

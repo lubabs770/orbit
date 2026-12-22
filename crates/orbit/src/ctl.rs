@@ -29,6 +29,18 @@ pub fn call(endpoint: &str, method: &str, params: Value) -> Result<Value, String
     Ok(resp.get("result").cloned().unwrap_or(Value::Null))
 }
 
+/// The socket to talk to: `--socket`, else $ORBIT_SOCKET, else the latest
+/// orbit started.
+pub fn endpoint(socket: Option<String>) -> Option<String> {
+    socket
+        .or_else(|| std::env::var("ORBIT_SOCKET").ok().filter(|s| !s.is_empty()))
+        .or_else(|| {
+            // only trust `latest` inside a folder that is ours alone
+            crate::private_dir(&socket_dir(), false).ok()?;
+            std::fs::read_to_string(socket_dir().join("latest")).ok()
+        })
+}
+
 pub const USAGE: &str = "usage: orbit ctl [--socket NAME] <state | commands | run NAME [ARGS..] | read ID | sel get | raw METHOD [JSON]>";
 
 /// Runs `orbit ctl ARGS`; returns the process exit code.
@@ -43,14 +55,7 @@ pub fn main(args: &[String]) -> i32 {
         socket = Some(args.remove(i + 1));
         args.remove(i);
     }
-    let endpoint = socket
-        .or_else(|| std::env::var("ORBIT_SOCKET").ok().filter(|s| !s.is_empty()))
-        .or_else(|| {
-            // only trust `latest` inside a folder that is ours alone
-            crate::private_dir(&socket_dir(), false).ok()?;
-            std::fs::read_to_string(socket_dir().join("latest")).ok()
-        });
-    let Some(endpoint) = endpoint else {
+    let Some(endpoint) = endpoint(socket) else {
         eprintln!("no running orbit found (set ORBIT_SOCKET or pass --socket)");
         return 1;
     };

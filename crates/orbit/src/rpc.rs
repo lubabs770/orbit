@@ -153,6 +153,31 @@ pub fn handle(rt: &Runtime, req: &Request) -> Result<Value, RpcError> {
                 Ok(Value::Null)
             })
         }
+        "buffer.diagnostics" => {
+            let id: orbit_core::BufferId = param(p, "id")?;
+            let ed = rt.editor.borrow();
+            let b = ed
+                .buffers
+                .get(&id)
+                .ok_or_else(|| rpc_err(INVALID_PARAMS, format!("no buffer {id}")))?;
+            let t = b.text.slice(..);
+            let pos = |c: usize| {
+                let c = c.min(t.len_chars());
+                let l = t.char_to_line(c);
+                json!({ "line": l + 1, "col": c - t.line_to_char(l) + 1 })
+            };
+            Ok(json!(b
+                .diagnostic_ranges()
+                .into_iter()
+                .map(|(a, z, d)| json!({
+                    "start": pos(a),
+                    "end": pos(z),
+                    "severity": d.severity.scope(),
+                    "message": d.message,
+                    "source": d.provider,
+                }))
+                .collect::<Vec<_>>()))
+        }
         "events.subscribe" => Ok(Value::Bool(true)),
         other => Err(rpc_err(METHOD_NOT_FOUND, format!("unknown method {other}"))),
     }

@@ -8,6 +8,7 @@ pub mod ctl;
 pub mod git;
 pub mod jobs;
 pub mod lsp;
+pub mod mcp;
 pub mod picker;
 pub mod recovery;
 pub mod rpc;
