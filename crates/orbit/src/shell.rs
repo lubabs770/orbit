@@ -1,5 +1,5 @@
 //! The shell merge (M2). Decisions: docs/superpowers/specs/M2-proposal.md
-//! (decision log, 2026-12-21).
+//! (decision log, 2026-12-21; the file kept its proposal name).
 //!
 //! - `!`: prompt for a command; insert its output before each selection
 //!   (Helix-style).

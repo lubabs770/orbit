@@ -166,7 +166,8 @@ end, { desc = "say hello" })
 Options: `theme`, `theme_background`, `which_key`, `which_key_delay_ms`,
 `line_numbers` (`absolute`/`relative`/`off`), `soft_wrap`, `buffer_tabs`,
 `picker_backend` (`nucleo`/`fzf`), `cursor_trail`, `cursor_trail_len`,
-`cursor_trail_ms`, `mouse`, `tab_width`, `scrolloff`.
+`cursor_trail_ms`, `mouse`, `tab_width`, `scrolloff`, `shell_output`,
+`shell_stream` (see section 10).
 
 Try things live: `:lua orbit.option.set("soft_wrap", true)`, or
 `:source ~/.config/orbit/init.lua` after editing your config.
@@ -199,7 +200,55 @@ require("word-count")
 A runaway plugin (an infinite loop) is stopped after 2 seconds with an
 error instead of freezing the editor.
 
-## 10. Scripting from outside: `orbit ctl`
+## 10. The shell
+
+The shell and the buffer are one thing. Type a command on a line, press
+`<A-!>`, and its output streams in below it. Edit the command and press
+`<A-!>` again: the old output is replaced, and one `u` undoes the whole run.
+
+| Keys | What |
+| --- | --- |
+| `<A-!>` | run the line (or each selection) as a shell command |
+| `!` | prompt for a command; insert its output at every cursor |
+| `\|` | prompt for a command; pipe each selection through it and replace it with the output (a failing command changes nothing) |
+| `<space>!` | run the line; output into a new buffer in a split |
+| `<space>r`, `:run` | run the file, or each selection, with the right program |
+| `<C-c>` | stop this buffer's jobs |
+| `:jobs`, `:cd [dir]`, `:pipe cmd` | list jobs; show or set the buffer's folder; pipe without the key |
+
+Every buffer has its own working folder: its file's folder, until you
+change it with `:cd`, or by running a line that is just `cd somewhere`.
+
+With several selections, each one gets its own process, all running at
+once (at most one per CPU core; the rest wait their turn).
+
+Programs run through `$SHELL -c` with plain pipes, so they see `TERM=dumb`
+and `NO_COLOR=1` and print no colours. Interactive programs (an editor, a
+pager, a REPL) need a real terminal and come with process buffers in a
+later milestone.
+
+**Where output goes** is an option:
+
+```lua
+orbit.option.set("shell_output", "inline")  -- below the command (default)
+-- "buffer": a new buffer in a split, focused
+-- "buffer-background": the same, but you stay where you are
+-- "replace": the command text is replaced by its output
+orbit.option.set("shell_stream", false)     -- insert once at the end instead of live
+```
+
+**The runner** (`<space>r`) picks the program from the file's `#!` line,
+then from its extension: `orbit.runner.py = "python3"`, and so on; add your
+own in `init.lua`. It runs the text as it is in the buffer, saved or not,
+through a temporary file next to yours (so relative imports work) that is
+deleted afterwards. A `.lua` file, or a Lua selection, runs inside Orbit
+itself, with the whole `orbit` API. Output goes to a `*run*` buffer
+beside the source.
+
+**Hooks:** `orbit.on("job.finished", function(ev) ... end)` gets
+`ev.command`, `ev.code` and `ev.buffer` when a job ends.
+
+## 11. Scripting from outside: `orbit ctl`
 
 Each running Orbit listens on a private local socket and sets
 `ORBIT_SOCKET` for programs started from it. `orbit ctl` talks to it (the
@@ -217,14 +266,14 @@ The protocol is JSON-RPC 2.0, one object per line. Methods: `state.get`,
 `command.list`, `command.run`, `buffer.read`, `buffer.edit`,
 `selection.set`, `events.subscribe`. Offsets are bytes.
 
-## 11. Crash recovery
+## 12. Crash recovery
 
 If Orbit crashes it restores your terminal and saves unsaved buffers to
 `~/.local/state/orbit/recovery` (private to you). On the next start it
 tells you; `:recover` opens them (with their original paths, marked
 unsaved) and `:recover-clear` deletes them.
 
-## 12. Troubleshooting
+## 13. Troubleshooting
 
 | Symptom | Try |
 | --- | --- |

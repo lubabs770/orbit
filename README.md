@@ -45,6 +45,9 @@ Helix's keymap: select first, then act. Every key runs a named command, and
 | `<space>f b t` | pick a file, buffer, theme |
 | `<space>w…`, `<C-w>…` | windows: `v` split, `s` split, `w` next, `q` close, `o` only |
 | `<space>F`, `<space>q` | open a floating scratch, close it |
+| `<A-!>` | run the line (or each selection) as a shell command; output streams in below |
+| `! \|` | insert a command's output; pipe selections through a command |
+| `<space>r`, `<C-c>` | run the file or selection; stop this buffer's jobs |
 | `:w :q :q! :wq :e :vs :sp :theme :lua :source :messages` | the usual |
 
 Counts work (`3w`, `2f,`). A which-key panel shows the next keys after a prefix.

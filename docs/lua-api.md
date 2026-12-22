@@ -58,6 +58,7 @@ local id = orbit.on("buffer.changed", function(ev) end)  -- ev.buffer (handle)
 orbit.on("mode.changed",  function(ev) end)              -- ev.mode
 orbit.on("buffer.opened", function(ev) end)              -- ev.buffer
 orbit.on("buffer.saved",  function(ev) end)              -- ev.buffer
+orbit.on("job.finished",  function(ev) end)              -- ev.buffer, ev.command, ev.code (-1 = killed)
 orbit.off(id)
 orbit.defer(function() end)   -- run after the current command finishes
 ```
@@ -96,7 +97,8 @@ orbit.option.get("which_key_delay_ms")   -- 400
 `theme`, `theme_background` (`"terminal"` or a colour), `which_key`,
 `which_key_delay_ms`, `line_numbers` (`"absolute" "relative" "off"`),
 `soft_wrap`, `buffer_tabs`, `picker_backend` (`"nucleo" "fzf"`), `cursor_trail`, `cursor_trail_len`, `cursor_trail_ms`,
-`mouse`, `tab_width`, `scrolloff`.
+`mouse`, `tab_width`, `scrolloff`, `shell_output` (`"inline" "buffer"
+"buffer-background" "replace"`), `shell_stream`.
 
 ## Misc
 ```lua
