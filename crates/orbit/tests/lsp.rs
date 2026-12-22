@@ -199,3 +199,54 @@ fn health_lists_servers() {
     assert!(t.contains("fake (fk)"), "{t}");
     assert!(t.contains("✓ server fake"), "{t}");
 }
+
+/// Against a real server (clangd), when installed: `cargo test -- --ignored`.
+#[test]
+#[ignore]
+fn real_clangd_smoke() {
+    if orbit::lsp::which("clangd").is_none() {
+        return;
+    }
+    let app = App::new(AppOptions {
+        clean: true,
+        config_dir: None,
+        runtime_dir: default_runtime_dir(),
+        palette: None,
+    })
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("orbit-clangd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.c");
+    std::fs::write(
+        &main,
+        "int square(int n) { return n * n; }\nint main(void) { return square(missing); }\n",
+    )
+    .unwrap();
+    app.open_files(std::slice::from_ref(&main));
+    let ok = app.wait_until(Duration::from_secs(30), |a| diag_count(a) > 0);
+    let msgs: Vec<String> = app
+        .rt
+        .editor
+        .borrow()
+        .messages
+        .iter()
+        .map(|m| m.text.clone())
+        .collect();
+    assert!(ok, "clangd reported the undeclared name: {msgs:?}");
+    feed(&app, "jfsK");
+    assert!(
+        app.wait_until(Duration::from_secs(10), |a| !popup(a).is_empty()),
+        "hover"
+    );
+    assert!(
+        popup(&app).join(" ").contains("square"),
+        "{:?}",
+        popup(&app)
+    );
+    feed(&app, "gd");
+    assert!(
+        app.wait_until(Duration::from_secs(10), |a| cursor(a) < 20),
+        "definition on line 1"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

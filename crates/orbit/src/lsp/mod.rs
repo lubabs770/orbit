@@ -492,12 +492,21 @@ impl Lsp {
             Incoming::Msg(s, m) => (s, m),
             Incoming::Exited(s) => {
                 if let Some(srv) = self.servers.get_mut(s).and_then(Option::take) {
-                    ed.error(format!("language server {} exited", srv.name));
+                    ed.error(if srv.ready {
+                        format!(
+                            "language server {} exited (:lsp-restart to start it again)",
+                            srv.name
+                        )
+                    } else {
+                        format!(
+                            "language server {} exited while starting: is it installed? (:health)",
+                            srv.name
+                        )
+                    });
                 }
+                // its buffers stay "tried": no respawn loop; :lsp-restart retries
                 self.docs.retain(|_, d| d.server != s);
-                // reopen documents if the user restarts it
-                self.tried.clear();
-                self.tried.extend(self.docs.keys().copied());
+                self.pending.retain(|(srv, _), _| *srv != s);
                 return None;
             }
         };
