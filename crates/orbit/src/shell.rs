@@ -58,6 +58,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("ai.edit", "rewrite each selection by an instruction (AI)"),
     ("ai.ask", "ask the AI about the selection or file; answer in *ai*"),
     ("ai.log", "show every AI request sent, with tokens"),
+    ("ai.ghost", "ask the AI once for a suggestion at the cursor (Tab takes it)"),
     (
         "shell.stop_into",
         "stop streams going into lines FIRST..LAST of this buffer",
@@ -103,6 +104,14 @@ enum Target {
     },
     /// Output collected; applied with the rest of its batch at the end.
     Collect { batch: u64, slot: usize },
+    /// An AI ghost-text reply for `buf` at `pos`, if it's still at `version`.
+    Ghost {
+        buf: BufferId,
+        pos: usize,
+        version: u64,
+        format: String,
+        out: String,
+    },
 }
 
 struct Slot {
@@ -138,6 +147,8 @@ pub struct Shell {
     next_run: u64,
     /// Streams that ended while their buffer was in insert mode.
     deferred: Vec<(JobId, Result<i32, String>)>,
+    /// The ghost-text request out, if any (a new one replaces it).
+    ghost_job: Option<JobId>,
 }
 
 impl Drop for Shell {
@@ -261,6 +272,7 @@ pub fn run(
                 None => Err("ai: nothing sent yet".into()),
             }
         }
+        "ai.ghost" => ai_ghost(rt, shell, true),
         "ai.edit" => ai_start(rt, shell, arg.trim(), false),
         "ai.ask" => ai_start(rt, shell, arg.trim(), true),
         "shell.insert" => collect(rt, shell, &arg, Mode::Insert),
@@ -802,6 +814,87 @@ fn ai_start(
     Ok(())
 }
 
+/// Asks for ghost text at the cursor; a request already out is dropped.
+/// `asked` (the `<A-\\>` key) reports why it can't; the idle timer is quiet.
+pub fn ai_ghost(rt: &Runtime, shell: &RefCell<Shell>, asked: bool) -> Result<(), String> {
+    let quiet = |e: String| if asked { Err(e) } else { Ok(()) };
+    let p = match crate::ai::provider(rt, "ghost") {
+        Ok(p) => p,
+        Err(e) => return quiet(e),
+    };
+    let mut ed = rt.editor.borrow_mut();
+    let b = ed.buffer();
+    let t = b.text.clone();
+    let sel = ed.selection();
+    if sel.len() != 1 || ed.mode != orbit_core::Mode::Insert {
+        return quiet("ai: ghost text needs one cursor, in insert mode".into());
+    }
+    let pos = sel.primary().cursor(t.slice(..));
+    let line = t.char_to_line(pos);
+    // ponytail: only at the end of a line, so the suggestion can be drawn
+    // after the line's text; drawing it inline would lift this
+    if line_end_of(&t, line) != pos {
+        return quiet("ai: ghost text only at the end of a line".into());
+    }
+    let auth = match crate::ai::resolve_auth(&p) {
+        Ok(a) => a,
+        Err(e) => return quiet(e),
+    };
+    let (buf, version) = (b.id, b.version);
+    let path = b
+        .path
+        .as_ref()
+        .map_or("[scratch]".to_string(), |p| p.display().to_string());
+    let language = b
+        .syntax
+        .as_ref()
+        .map_or("text", |s| s.lang.name())
+        .to_string();
+    let prefix = t.slice(pos.saturating_sub(6000)..pos).to_string();
+    let suffix = t.slice(pos..(pos + 2000).min(t.len_chars())).to_string();
+    let r = crate::ai::Request {
+        instruction: "",
+        path: &path,
+        language: &language,
+        task: crate::ai::Task::Ghost {
+            prefix: &prefix,
+            suffix: &suffix,
+        },
+    };
+    let body = crate::ai::body(&p, &r);
+    crate::ai::log(
+        &mut ed,
+        &format!("── {} / {} (ghost): {body}", p.name, p.model),
+    );
+    let cwd = buffer_cwd(&ed, buf);
+    drop(ed);
+    let mut sh = shell.borrow_mut();
+    if let Some(old) = sh.ghost_job.take() {
+        sh.targets.remove(&old);
+        sh.jobs.kill(old);
+    }
+    let id = sh.jobs.spawn(Spec {
+        command: "curl -sS -K -".into(),
+        cwd: Some(cwd),
+        stdin: Some(crate::ai::curl_config(&p, &auth, &body)),
+    });
+    sh.ghost_job = Some(id);
+    sh.targets.insert(
+        id,
+        (
+            buf,
+            Target::Ghost {
+                buf,
+                pos,
+                version,
+                format: p.format.clone(),
+                out: String::new(),
+            },
+        ),
+    );
+    Ok(())
+}
+
 /// AI requests still waiting for a reply (the statusline spinner).
 pub fn ai_pending(sh: &Shell) -> usize {
     sh.targets
@@ -1103,7 +1196,7 @@ impl App {
             return;
         };
         match target {
-            Target::Lint { out, .. } => {
+            Target::Lint { out, .. } | Target::Ghost { out, .. } => {
                 if out.len() < MAX_OUTPUT {
                     out.push_str(&chunk);
                 }
@@ -1299,6 +1392,42 @@ impl App {
                 if let Some(b) = ed.buffers.get_mut(&buf) {
                     let reports = crate::lsp::parse_lint(&out, pattern.as_deref(), &b.text);
                     b.set_diagnostics(&name, reports);
+                }
+            }
+            Target::Ghost {
+                buf,
+                pos,
+                version,
+                format,
+                out,
+            } => {
+                let mut sh = self.shell.borrow_mut();
+                if sh.ghost_job == Some(id) {
+                    sh.ghost_job = None;
+                }
+                drop(sh);
+                let mut ed = self.rt.editor.borrow_mut();
+                let reply = match result {
+                    Ok(0) => crate::ai::parse_reply(&format, &out),
+                    Ok(n) => Err(format!("ai: curl exited {n}")),
+                    Err(e) => Err(format!("ai: {e}")),
+                };
+                match reply {
+                    Ok((text, usage)) => {
+                        crate::ai::log(&mut ed, &format!("   ghost: {}", usage.note(&self.rt)));
+                        let text = text.trim_end().to_string();
+                        if let Some(b) = ed.buffers.get_mut(&buf).filter(|b| b.version == version) {
+                            b.ghost = (!text.is_empty()).then_some(orbit_core::editor::Ghost {
+                                pos,
+                                text,
+                                version,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        crate::ai::log(&mut ed, &format!("   ghost failed: {e}"));
+                        ed.error(e);
+                    }
                 }
             }
             Target::Collect { batch, slot } => {

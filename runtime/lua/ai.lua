@@ -25,17 +25,25 @@ orbit.ai = {
       format = "anthropic", url = anthropic, model = "claude-sonnet-5-5",
       effort = "low", key_env = "ANTHROPIC_API_KEY", fallbacks = "default",
     },
+    -- ghost text: small and fast; thinking off (Haiku allows it at low effort)
     haiku = {
       format = "anthropic", url = anthropic, model = "claude-haiku-5-5",
-      effort = "low", key_env = "ANTHROPIC_API_KEY",
+      effort = "low", thinking = "disabled", max_tokens = 128, key_env = "ANTHROPIC_API_KEY",
     },
     -- OpenAI-compatible: set a model to use these
     openai = { format = "openai", url = "https://api.openai.com/v1", key_env = "OPENAI_API_KEY" },
-    ollama = { format = "openai", url = "http://localhost:11434/v1" },
+    -- Ollama: ghost text uses its native fill-in-the-middle (pick a code
+    -- model with FIM, e.g. qwen2.5-coder); the rest its OpenAI-compatible API
+    ollama = { format = "ollama", url = "http://localhost:11434", max_tokens = 128 },
   },
   use = { edit = "claude", ask = "claude", ghost = "haiku" },
   -- a cursor-only action sends the whole file up to this many lines
   file_lines = 3000,
+  -- ghost text: suggestions while you type in insert mode, after a pause.
+  -- Off by default: when on, code goes out without you pressing a key.
+  -- <A-\> asks once even when off; Tab takes a suggestion.
+  ghost = false,
+  ghost_delay_ms = 300,
   -- dollars per million tokens { in, out, cache read }, for the estimate
   -- in *ai-log*. Estimates only: check the providers' current prices.
   prices = {
@@ -58,3 +66,4 @@ orbit.keymap.set("normal", "<space>i", "ai.edit", { desc = "AI: rewrite selectio
 orbit.keymap.set("select", "<space>i", "ai.edit", { desc = "AI: rewrite selections" })
 orbit.keymap.set("normal", "<space>I", "ai.ask", { desc = "AI: ask about this" })
 orbit.keymap.set("select", "<space>I", "ai.ask", { desc = "AI: ask about this" })
+orbit.keymap.set("insert", "<A-\\>", "ai.ghost", { desc = "AI: suggest here" })

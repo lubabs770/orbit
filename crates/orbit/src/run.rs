@@ -229,7 +229,17 @@ fn main_loop(app: &App) -> Result<(), String> {
 
         let animating = trail.active(Instant::now());
         let waiting_which_key = pending_since.is_some() && app.rt.editor.borrow().options.which_key;
-        let msg = if animating || waiting_which_key {
+        let tick = app.next_tick();
+        let msg = if let (Some(due), false) = (tick, animating || waiting_which_key) {
+            match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(m) => Some(m),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    app.tick(Instant::now());
+                    None
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        } else if animating || waiting_which_key {
             match rx.recv_timeout(Duration::from_millis(16)) {
                 Ok(m) => Some(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -282,6 +292,7 @@ fn main_loop(app: &App) -> Result<(), String> {
         if let Some(s) = server.as_mut() {
             s.poll(&app.rt);
         }
+        app.tick(Instant::now());
 
         let mut ed = app.rt.editor.borrow_mut();
         if ed.should_quit {

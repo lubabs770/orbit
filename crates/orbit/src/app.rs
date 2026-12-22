@@ -39,6 +39,8 @@ pub struct App {
     pub git: Rc<RefCell<crate::git::Git>>,
     pub procs: Rc<RefCell<crate::process::Procs>>,
     pub adapters: Rc<RefCell<crate::adapter::Adapters>>,
+    /// When to ask for ghost text, after typing stops (`orbit.ai.ghost`).
+    ghost_due: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 const HOST_COMMANDS: &[(&str, &str)] = &[
@@ -168,6 +170,7 @@ impl App {
             git,
             procs,
             adapters,
+            ghost_due: Default::default(),
         };
         let theme = app.rt.editor.borrow().options.theme.clone();
         if let Err(e) = app.set_theme(&theme) {
@@ -228,12 +231,51 @@ impl App {
         }
         let was_open = self.lsp.borrow().completion.is_some();
         let was_insert = self.rt.editor.borrow().mode == orbit_core::Mode::Insert;
+        let plain_tab =
+            key.code == KeyCode::Tab && !key.mods.ctrl && !key.mods.alt && !key.mods.shift;
+        if was_insert
+            && plain_tab
+            && !was_open
+            && self
+                .rt
+                .as_command(|| self.rt.editor.borrow_mut().accept_ghost())
+        {
+            return;
+        }
+        let version = self.rt.editor.borrow().buffer().version;
         let _ = self.rt.handle_key(key);
         if !was_insert {
             // the key that entered insert mode typed nothing
             return;
         }
+        self.ghost_due.set(None);
+        let ed = self.rt.editor.borrow();
+        if ed.mode == orbit_core::Mode::Insert && ed.buffer().version != version {
+            let (on, ms) = self
+                .rt
+                .eval_json("{on = orbit.ai ~= nil and orbit.ai.ghost == true, ms = orbit.ai and orbit.ai.ghost_delay_ms or 300}")
+                .map(|v| (v["on"] == true, v["ms"].as_u64().unwrap_or(300)))
+                .unwrap_or((false, 300));
+            if on {
+                let due = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+                self.ghost_due.set(Some(due));
+            }
+        }
+        drop(ed);
         self.after_key(&key, was_open);
+    }
+
+    /// When the run loop should call [`App::tick`] (ghost text is due).
+    pub fn next_tick(&self) -> Option<std::time::Instant> {
+        self.ghost_due.get()
+    }
+
+    /// Asks for ghost text once typing has paused long enough.
+    pub fn tick(&self, now: std::time::Instant) {
+        if self.ghost_due.get().is_some_and(|d| now >= d) {
+            self.ghost_due.set(None);
+            let _ = crate::shell::ai_ghost(&self.rt, &self.shell, false);
+        }
     }
 
     /// Keys the completion list or a hover take; `true` if consumed.
