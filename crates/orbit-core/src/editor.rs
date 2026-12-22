@@ -145,7 +145,7 @@ impl Buffer {
     /// Unsaved text that `:q` and closing should protect (a process
     /// transcript never counts).
     pub fn unsaved(&self) -> bool {
-        self.modified && self.kind.as_deref() != Some("process")
+        self.modified && !matches!(self.kind.as_deref(), Some("process" | "agent"))
     }
 }
 
@@ -650,7 +650,8 @@ impl Editor {
         let buf = self.buffers.get_mut(&buf_id).expect("buffer exists");
         // a process transcript has no undo: output isn't yours to undo, and
         // history would keep every line a server ever printed
-        let record = record && buf.kind.as_deref() != Some("process");
+        // process and agent transcripts keep no undo history
+        let record = record && !matches!(buf.kind.as_deref(), Some("process" | "agent"));
         if changed {
             let spans = txn.changes.edits(&buf.text);
             let inverse = txn.changes.invert(&buf.text);
@@ -705,7 +706,7 @@ impl Editor {
             syn.update(&buf.text, &spans);
         }
         // no window made this edit: undo keeps the cursor where it is
-        if buf.kind.as_deref() != Some("process") {
+        if !matches!(buf.kind.as_deref(), Some("process" | "agent")) {
             buf.history.record(txn.changes, inverse, None, None);
         }
         buf.modified = buf.history.is_modified();
@@ -1141,6 +1142,8 @@ impl Editor {
             "ai" => return Ok(whole_rest("ai.edit")),
             "ai-ask" => return Ok(whole_rest("ai.ask")),
             "ai-log" => "ai.log",
+            "agent" => return Ok(whole_rest("agent.start")),
+            "agent-answer" => "agent.answer",
             "earlier" | "ea" => "history.earlier",
             "later" | "lat" => "history.later",
             "recover" => "recover",

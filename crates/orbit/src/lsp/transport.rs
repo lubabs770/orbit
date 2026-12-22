@@ -1,5 +1,5 @@
 //! A language server process speaking JSON-RPC with `Content-Length`
-//! framing over stdio. One reader thread turns its stdout into messages; one
+//! framing over stdio (or, for ACP agents, one JSON message per line). One reader thread turns its stdout into messages; one
 //! writer thread sends ours, so the editor never blocks on a slow server.
 
 use std::io::{BufRead, BufReader, Write};
@@ -30,6 +30,18 @@ impl Conn {
         tx: Sender<Incoming>,
         wake: std::sync::Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Conn> {
+        Self::spawn_framed(server, cmd, root, tx, wake, false)
+    }
+
+    /// Like [`Conn::spawn`], with newline-delimited JSON when `lines`.
+    pub fn spawn_framed(
+        server: usize,
+        cmd: &[String],
+        root: &Path,
+        tx: Sender<Incoming>,
+        wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+        lines: bool,
+    ) -> std::io::Result<Conn> {
         let (prog, args) = cmd
             .split_first()
             .ok_or_else(|| std::io::Error::other("empty server command"))?;
@@ -46,7 +58,10 @@ impl Conn {
         std::thread::spawn(move || {
             for msg in out_rx {
                 let body = msg.to_string();
-                let frame = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+                let frame = match lines {
+                    true => format!("{body}\n"),
+                    false => format!("Content-Length: {}\r\n\r\n{body}", body.len()),
+                };
                 if stdin
                     .write_all(frame.as_bytes())
                     .and_then(|_| stdin.flush())
@@ -58,7 +73,11 @@ impl Conn {
         });
         std::thread::spawn(move || {
             let mut r = BufReader::new(stdout);
-            while let Some(msg) = read_message(&mut r) {
+            let next = |r: &mut BufReader<_>| match lines {
+                true => read_line_message(r),
+                false => read_message(r),
+            };
+            while let Some(msg) = next(&mut r) {
                 if tx.send(Incoming::Msg(server, msg)).is_err() {
                     return;
                 }
@@ -79,6 +98,23 @@ impl Drop for Conn {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Reads one line-delimited message, skipping lines that aren't JSON (an
+/// agent's stray log output); `None` at end of stream.
+pub fn read_line_message(r: &mut impl BufRead) -> Option<Value> {
+    loop {
+        // bytes, not a String: one non-UTF-8 log line mustn't end the session
+        let mut line = Vec::new();
+        if r.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        if let Ok(v) = serde_json::from_slice::<Value>(&line) {
+            if v.is_object() {
+                return Some(v);
+            }
+        }
     }
 }
 
