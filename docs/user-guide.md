@@ -158,10 +158,10 @@ Press `<space>` and wait: a panel lists what can follow. The delay is
 
 ## 8. Themes
 
-`<space>t` opens the theme picker with live preview; `<esc>` restores the
-previous theme. `:theme gruvbox` switches directly.
+`<space>t` opens the theme preview: moving through the list changes the
+look for this session only, and `<esc>` restores the previous theme. `:theme gruvbox` switches directly.
 
-The default theme, `pick-a-theme`, is a deliberately garish light theme,
+The default theme, `alfalfa`, is a deliberately garish light theme,
 and the statusline nags until you change it: the point is that you choose.
 Put `orbit.option.set("theme", "<name>")` in `init.lua` to keep your pick.
 

@@ -453,7 +453,7 @@ pub const SHELL_OUTPUTS: [&str; 4] = ["inline", "buffer", "buffer-background", "
 impl Default for Options {
     fn default() -> Self {
         Options {
-            theme: "pick-a-theme".into(),
+            theme: "alfalfa".into(),
             theme_background: None,
             which_key: true,
             which_key_delay_ms: 400,

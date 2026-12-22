@@ -66,11 +66,11 @@ fn default_theme_shows_a_hint_until_changed() {
             .collect::<String>()
     };
     assert!(
-        right(&rt).contains("<space>t: pick a theme"),
+        right(&rt).contains("<space>t: theme preview"),
         "{}",
         right(&rt)
     );
     rt.exec("orbit.option.set('theme', 'onedark')", "t")
         .unwrap();
-    assert!(!right(&rt).contains("pick a theme"), "{}", right(&rt));
+    assert!(!right(&rt).contains("theme preview"), "{}", right(&rt));
 }

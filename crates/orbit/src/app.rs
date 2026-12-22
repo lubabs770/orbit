@@ -47,7 +47,7 @@ pub struct App {
 const HOST_COMMANDS: &[(&str, &str)] = &[
     ("picker.files", "pick a file"),
     ("picker.buffers", "pick a buffer"),
-    ("picker.themes", "pick a theme (live preview)"),
+    ("picker.themes", "theme preview (try themes in this session; set one in init.lua to keep it)"),
     ("theme.set", "set the theme: theme.set <name>"),
     ("lua.eval", "run Lua: lua.eval <code>"),
     ("lua.source", "run a Lua file: lua.source <path>"),
@@ -811,7 +811,7 @@ mod tests {
     #[test]
     fn default_keymap_and_theme_load() {
         let app = app();
-        assert_eq!(app.rt.editor.borrow().theme.name, "pick-a-theme");
+        assert_eq!(app.rt.editor.borrow().theme.name, "alfalfa");
         feed(&app, "<space>t");
         assert!(
             app.host.borrow().picker.is_some(),
@@ -828,7 +828,7 @@ mod tests {
         feed(&app, "gruv");
         assert_eq!(app.rt.editor.borrow().theme.name, "gruvbox", "live preview");
         feed(&app, "<esc>");
-        assert_eq!(app.rt.editor.borrow().theme.name, "pick-a-theme");
+        assert_eq!(app.rt.editor.borrow().theme.name, "alfalfa");
     }
 
     #[test]
