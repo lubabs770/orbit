@@ -1,0 +1,479 @@
+//! M5a: AI on selections. `<space>i` rewrites each selection (or inserts
+//! at each cursor) by an instruction; `<space>I` asks a question and
+//! answers in `*ai*`. Requests go through `curl` on the jobs engine (no
+//! HTTP crate): the key and body are written to curl's stdin as a config
+//! file, never put on its command line. Providers are the Lua table
+//! `orbit.ai.providers` (runtime/lua/ai.lua); two wire formats exist:
+//! Anthropic Messages and OpenAI-compatible chat completions.
+
+use mlua::Table;
+use orbit_core::Editor;
+use orbit_lua::Runtime;
+use serde_json::{json, Value};
+
+use crate::jobs::shell_command;
+
+/// A provider, as read from `orbit.ai.providers[name]`.
+#[derive(Debug, Clone, Default)]
+pub struct Provider {
+    pub name: String,
+    /// `"anthropic"` or `"openai"`.
+    pub format: String,
+    pub url: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub max_tokens: u32,
+    pub key_env: Option<String>,
+    pub key_cmd: Option<String>,
+    /// Anthropic server-side refusal fallback (`"default"`).
+    pub fallbacks: Option<String>,
+}
+
+/// What a request is for.
+pub enum Task<'a> {
+    /// Rewrite `selection` by `instruction`.
+    Rewrite { selection: &'a str },
+    /// Insert at the cursor: `file` is the context, `line` the cursor's
+    /// line with `<<CURSOR>>` marking the spot.
+    Insert {
+        file: &'a str,
+        line: &'a str,
+        line_no: usize,
+    },
+    /// Answer a question about `context` (a selection or the file).
+    Ask { context: &'a str },
+}
+
+pub struct Request<'a> {
+    pub instruction: &'a str,
+    pub path: &'a str,
+    pub language: &'a str,
+    pub task: Task<'a>,
+}
+
+const EDIT_SYSTEM: &str = "You edit code inside a text editor. Reply with only the new text, \
+exactly as it should appear in the file: no explanation, no markdown code fences.";
+const ASK_SYSTEM: &str = "You answer questions about code inside a text editor. Be brief and \
+concrete; use markdown.";
+
+/// The user content: blocks of text, the first one cacheable (the whole
+/// file is the same for every cursor, so parallel requests share it).
+fn content(r: &Request) -> (Vec<(String, bool)>, &'static str) {
+    let head = format!("File: {} ({})", r.path, r.language);
+    match &r.task {
+        Task::Rewrite { selection } => (
+            vec![(
+                format!(
+                    "{head}\nInstruction: {}\n\nRewrite this selection:\n<selection>\n{selection}\n</selection>",
+                    r.instruction
+                ),
+                false,
+            )],
+            EDIT_SYSTEM,
+        ),
+        Task::Insert { file, line, line_no } => (
+            vec![
+                (format!("{head}\n<file>\n{file}\n</file>"), true),
+                (
+                    format!(
+                        "The cursor is on line {line_no}, at <<CURSOR>>:\n{line}\n\nInstruction: {}\n\
+                         Reply with only the text to insert at <<CURSOR>>.",
+                        r.instruction
+                    ),
+                    false,
+                ),
+            ],
+            EDIT_SYSTEM,
+        ),
+        Task::Ask { context } => (
+            vec![
+                (format!("{head}\n<code>\n{context}\n</code>"), true),
+                (format!("Question: {}", r.instruction), false),
+            ],
+            ASK_SYSTEM,
+        ),
+    }
+}
+
+/// The JSON body for `p`'s wire format.
+pub fn body(p: &Provider, r: &Request) -> Value {
+    let (blocks, system) = content(r);
+    if p.format == "openai" {
+        let text: Vec<String> = blocks.into_iter().map(|(t, _)| t).collect();
+        return json!({
+            "model": p.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": text.join("\n\n")},
+            ],
+        });
+    }
+    let content: Vec<Value> = blocks
+        .into_iter()
+        .map(|(text, cache)| {
+            let mut b = json!({"type": "text", "text": text});
+            if cache {
+                b["cache_control"] = json!({"type": "ephemeral"});
+            }
+            b
+        })
+        .collect();
+    let mut b = json!({
+        "model": p.model,
+        "max_tokens": p.max_tokens,
+        "system": system,
+        "messages": [{"role": "user", "content": content}],
+    });
+    if let Some(e) = &p.effort {
+        b["output_config"] = json!({ "effort": e });
+    }
+    if let Some(f) = &p.fallbacks {
+        b["fallbacks"] = json!(f);
+    }
+    b
+}
+
+/// Quotes a value for a curl config file.
+fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// How the request authenticates.
+#[derive(Debug, PartialEq)]
+pub enum Auth {
+    None,
+    /// `x-api-key` (Anthropic) or `Authorization: Bearer` (OpenAI).
+    Key(String),
+    /// A bearer token from the `ant auth login` sign-in.
+    Bearer(String),
+}
+
+/// curl's config, written to its stdin (`curl -sS -K -`): the key never
+/// appears on a command line.
+pub fn curl_config(p: &Provider, auth: &Auth, body: &Value) -> String {
+    let mut headers = vec!["content-type: application/json".to_string()];
+    let url = if p.format == "openai" {
+        format!("{}/chat/completions", p.url.trim_end_matches('/'))
+    } else {
+        headers.push("anthropic-version: 2023-06-01".into());
+        if p.fallbacks.is_some() {
+            headers.push("anthropic-beta: server-side-fallback-2026-07-01".into());
+        }
+        p.url.clone()
+    };
+    match auth {
+        Auth::Key(k) if p.format != "openai" => headers.push(format!("x-api-key: {k}")),
+        Auth::Key(k) | Auth::Bearer(k) => headers.push(format!("authorization: Bearer {k}")),
+        Auth::None => {}
+    }
+    let mut out = format!("url = {}\n", quote(&url));
+    for h in headers {
+        out.push_str(&format!("header = {}\n", quote(&h)));
+    }
+    out.push_str(&format!("data-binary = {}\n", quote(&body.to_string())));
+    out
+}
+
+/// The key: `key_cmd`'s output, else `$key_env`, else (Anthropic) the
+/// `ant` sign-in, else none (a local server).
+pub fn resolve_auth(p: &Provider) -> Result<Auth, String> {
+    let run = |cmd: &str| -> Option<String> {
+        let out = shell_command(cmd).output().ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !s.is_empty()).then_some(s)
+    };
+    if let Some(cmd) = &p.key_cmd {
+        return run(cmd)
+            .map(Auth::Key)
+            .ok_or_else(|| format!("ai: `{cmd}` (key_cmd for {}) gave no key", p.name));
+    }
+    if let Some(k) = p.key_env.as_deref().and_then(|v| std::env::var(v).ok()) {
+        if !k.trim().is_empty() {
+            return Ok(Auth::Key(k.trim().to_string()));
+        }
+    }
+    if p.format == "anthropic" {
+        return run("ant auth print-credentials --access-token")
+            .map(Auth::Bearer)
+            .ok_or_else(|| {
+                format!(
+                    "ai: no key for {}: set ANTHROPIC_API_KEY, set orbit.ai.providers.{}.key_cmd, \
+                     or run `ant auth login`",
+                    p.name, p.name
+                )
+            });
+    }
+    Ok(Auth::None)
+}
+
+/// The reply's text and a usage note for the log, or why it failed.
+pub fn parse_reply(format: &str, raw: &str) -> Result<(String, String), String> {
+    let v: Value = serde_json::from_str(raw.trim()).map_err(|_| {
+        let first = raw
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect::<String>();
+        format!("ai: not a JSON reply: {first}")
+    })?;
+    if let Some(msg) = v["error"]["message"].as_str() {
+        return Err(format!("ai: {msg}"));
+    }
+    if format == "openai" {
+        let text = v["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or("ai: reply has no text")?;
+        let u = &v["usage"];
+        let note = format!(
+            "{} tokens in, {} out",
+            u["prompt_tokens"].as_u64().unwrap_or(0),
+            u["completion_tokens"].as_u64().unwrap_or(0)
+        );
+        return Ok((strip_fences(text), note));
+    }
+    if v["stop_reason"] == "refusal" {
+        return Err("ai: the model declined this request".into());
+    }
+    let blocks = v["content"].as_array().ok_or("ai: reply has no content")?;
+    // after a refusal fallback, only what follows the fallback block counts
+    let from = blocks
+        .iter()
+        .rposition(|b| b["type"] == "fallback")
+        .map_or(0, |i| i + 1);
+    let text: String = blocks[from..]
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+        .collect();
+    let u = &v["usage"];
+    let mut note = format!(
+        "{} tokens in, {} out",
+        u["input_tokens"].as_u64().unwrap_or(0),
+        u["output_tokens"].as_u64().unwrap_or(0)
+    );
+    if let Some(c) = u["cache_read_input_tokens"].as_u64().filter(|c| *c > 0) {
+        note.push_str(&format!(", {c} from cache"));
+    }
+    if v["stop_reason"] == "max_tokens" {
+        note.push_str(" (cut off at max_tokens)");
+    }
+    Ok((strip_fences(&text), note))
+}
+
+/// Models wrap code in ``` fences despite being asked not to: unwrap a
+/// reply that is one fenced block.
+fn strip_fences(text: &str) -> String {
+    let t = text.trim();
+    if let (Some(rest), true) = (t.strip_prefix("```"), t.ends_with("```") && t.len() > 6) {
+        if let Some(nl) = rest.find('\n') {
+            let inner = &rest[nl + 1..rest.len() - 3];
+            return inner.strip_suffix('\n').unwrap_or(inner).to_string() + "\n";
+        }
+    }
+    text.to_string()
+}
+
+/// Reads `orbit.ai.providers[orbit.ai.use[task]]`.
+pub fn provider(rt: &Runtime, task: &str) -> Result<Provider, String> {
+    let get = || -> mlua::Result<Option<Provider>> {
+        let orbit: Table = rt.lua.globals().get("orbit")?;
+        let ai: Option<Table> = orbit.get("ai")?;
+        let Some(ai) = ai else { return Ok(None) };
+        let uses: Table = ai.get("use")?;
+        let name: String = uses.get(task)?;
+        let providers: Table = ai.get("providers")?;
+        let p: Option<Table> = providers.get(name.as_str())?;
+        let Some(p) = p else { return Ok(None) };
+        Ok(Some(Provider {
+            name: name.clone(),
+            format: p
+                .get::<Option<String>>("format")?
+                .unwrap_or_else(|| "anthropic".into()),
+            url: p.get::<Option<String>>("url")?.unwrap_or_default(),
+            model: p.get::<Option<String>>("model")?.unwrap_or_default(),
+            effort: p.get("effort")?,
+            max_tokens: p.get::<Option<u32>>("max_tokens")?.unwrap_or(16000),
+            key_env: p.get("key_env")?,
+            key_cmd: p.get("key_cmd")?,
+            fallbacks: p.get("fallbacks")?,
+        }))
+    };
+    let p = get()
+        .map_err(|e| format!("ai: bad orbit.ai settings: {e}"))?
+        .ok_or_else(|| format!("ai: no provider for `{task}` (orbit.ai.use.{task})"))?;
+    if p.url.is_empty() || p.model.is_empty() {
+        return Err(format!(
+            "ai: set orbit.ai.providers.{}.url and .model",
+            p.name
+        ));
+    }
+    Ok(p)
+}
+
+/// The most lines of a file sent with a cursor-only action, from
+/// `orbit.ai.file_lines` (3000).
+pub fn file_lines(rt: &Runtime) -> usize {
+    let get = || -> mlua::Result<Option<usize>> {
+        let orbit: Table = rt.lua.globals().get("orbit")?;
+        let ai: Option<Table> = orbit.get("ai")?;
+        ai.map_or(Ok(None), |a| a.get("file_lines"))
+    };
+    get().ok().flatten().unwrap_or(3000)
+}
+
+/// Appends `text` to the `*ai-log*` buffer (made if needed); it never
+/// counts as unsaved work.
+pub fn log(ed: &mut Editor, text: &str) {
+    let id = match ed
+        .buffers
+        .values()
+        .find(|b| b.title.as_deref() == Some("*ai-log*"))
+        .map(|b| b.id)
+    {
+        Some(id) => id,
+        None => {
+            let id = ed.new_buffer(orbit_core::Rope::new(), None);
+            let b = ed.buffers.get_mut(&id).expect("just made");
+            b.title = Some("*ai-log*".into());
+            b.kind = Some("process".into());
+            id
+        }
+    };
+    let doc = ed.buffers[&id].text.clone();
+    let end = doc.len_chars();
+    let txn = orbit_core::Transaction::change(&doc, [(end, end, Some(format!("{text}\n")))]);
+    ed.apply_to_buffer(id, txn);
+    let b = ed.buffers.get_mut(&id).expect("exists");
+    b.history.mark_saved();
+    b.modified = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn anthropic() -> Provider {
+        Provider {
+            name: "claude".into(),
+            format: "anthropic".into(),
+            url: "https://api.anthropic.com/v1/messages".into(),
+            model: "claude-opus-5-5".into(),
+            effort: Some("low".into()),
+            max_tokens: 16000,
+            fallbacks: Some("default".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_rewrite_sends_only_the_selection() {
+        let r = Request {
+            instruction: "upper case",
+            path: "a.rs",
+            language: "rust",
+            task: Task::Rewrite { selection: "foo" },
+        };
+        let b = body(&anthropic(), &r);
+        let text = b["messages"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("<selection>\nfoo\n</selection>") && text.contains("upper case"));
+        assert_eq!(b["output_config"]["effort"], "low");
+        assert_eq!(b["fallbacks"], "default");
+        assert!(b["messages"][0]["content"][0]
+            .get("cache_control")
+            .is_none());
+    }
+
+    #[test]
+    fn an_insert_caches_the_file_block() {
+        let r = Request {
+            instruction: "add a test",
+            path: "a.rs",
+            language: "rust",
+            task: Task::Insert {
+                file: "fn a() {}\n",
+                line: "<<CURSOR>>",
+                line_no: 2,
+            },
+        };
+        let b = body(&anthropic(), &r);
+        assert_eq!(
+            b["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        let openai = Provider {
+            format: "openai".into(),
+            ..anthropic()
+        };
+        let b = body(&openai, &r);
+        assert_eq!(b["messages"][0]["role"], "system");
+        assert!(b["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("fn a() {}"));
+    }
+
+    #[test]
+    fn the_key_goes_in_the_config_not_the_command_line() {
+        let c = curl_config(
+            &anthropic(),
+            &Auth::Key("sk-x".into()),
+            &json!({"a": "q\"uote\nnl\\"}),
+        );
+        assert!(c.contains("header = \"x-api-key: sk-x\""));
+        assert!(c.contains("header = \"anthropic-beta: server-side-fallback-2026-07-01\""));
+        assert!(
+            c.contains(r#"data-binary = "{\"a\":\"q\\\"uote\\nnl\\\\\"}""#),
+            "{c}"
+        );
+        let o = Provider {
+            format: "openai".into(),
+            url: "http://h/v1/".into(),
+            ..anthropic()
+        };
+        let c = curl_config(&o, &Auth::Key("k".into()), &json!({}));
+        assert!(c.contains("url = \"http://h/v1/chat/completions\""));
+        assert!(c.contains("authorization: Bearer k"));
+        assert!(!curl_config(&o, &Auth::None, &json!({})).contains("authorization"));
+    }
+
+    #[test]
+    fn replies_parse_per_format() {
+        let a = r#"{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"FOO"}],
+            "stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":5}}"#;
+        assert_eq!(
+            parse_reply("anthropic", a).unwrap(),
+            ("FOO".into(), "10 tokens in, 2 out, 5 from cache".into())
+        );
+        let fb = r#"{"content":[{"type":"text","text":"x"},{"type":"fallback"},{"type":"text","text":"y"}],"usage":{}}"#;
+        assert_eq!(parse_reply("anthropic", fb).unwrap().0, "y");
+        let err = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
+        assert_eq!(
+            parse_reply("anthropic", err).unwrap_err(),
+            "ai: invalid x-api-key"
+        );
+        assert!(parse_reply("anthropic", r#"{"stop_reason":"refusal","content":[]}"#).is_err());
+        let o = r#"{"choices":[{"message":{"content":"```rust\nlet x = 1;\n```"}}],"usage":{"prompt_tokens":3,"completion_tokens":4}}"#;
+        assert_eq!(
+            parse_reply("openai", o).unwrap(),
+            ("let x = 1;\n".into(), "3 tokens in, 4 out".into())
+        );
+        assert!(parse_reply("openai", "<html>502</html>")
+            .unwrap_err()
+            .contains("not a JSON reply"));
+    }
+}
