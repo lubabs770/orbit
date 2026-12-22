@@ -24,9 +24,9 @@ Added while building (no decision needed): a `job.finished` event for Lua
 hooks and socket subscribers; each job's process group is killed on
 `<C-c>`, on re-run and on quit; output over 8 MiB per job is cut off.
 
-Known limits: a run over several selections at once is one undo step only
-if their output doesn't interleave; Windows runs the same code but its
-shell tests are Unix-only.
+Known limits: a run is one undo step only if nothing else edited that
+buffer while it ran; Windows runs the same code but its shell tests are
+Unix-only.
 
 M2 scope (from the roadmap): `!` (inline / new buffer / replace), `|` pipe,
 parallel jobs (one per cursor), the runner with runtime detection, running a

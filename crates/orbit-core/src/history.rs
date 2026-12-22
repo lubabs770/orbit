@@ -26,8 +26,8 @@ struct Revision {
 struct Pending {
     forward: ChangeSet,
     inverse: ChangeSet,
-    before: Selection,
-    after: Selection,
+    before: Option<Selection>,
+    after: Option<Selection>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,16 +83,18 @@ impl History {
     }
 
     /// Records a change; inside an open group it is folded into one step.
+    /// `None` selections (an edit no window made) leave undo to map the
+    /// views' own selections instead of jumping.
     pub fn record(
         &mut self,
         forward: ChangeSet,
         inverse: ChangeSet,
-        before: Selection,
-        after: Selection,
+        before: Option<Selection>,
+        after: Option<Selection>,
     ) {
         if forward.is_empty() {
             if let Some(p) = &mut self.pending {
-                p.after = after;
+                p.after = after.or(p.after.take());
             }
             return;
         }
@@ -100,11 +102,11 @@ impl History {
             self.commit(
                 Transaction {
                     changes: forward,
-                    selection: Some(after),
+                    selection: after,
                 },
                 Transaction {
                     changes: inverse,
-                    selection: Some(before),
+                    selection: before,
                 },
             );
             return;
@@ -119,8 +121,8 @@ impl History {
             Some(p) => Pending {
                 forward: p.forward.compose(forward),
                 inverse: inverse.compose(p.inverse),
-                before: p.before,
-                after,
+                before: p.before.or(before),
+                after: after.or(p.after),
             },
         });
     }
@@ -141,11 +143,11 @@ impl History {
             self.commit(
                 Transaction {
                     changes: p.forward,
-                    selection: Some(p.after),
+                    selection: p.after,
                 },
                 Transaction {
                     changes: p.inverse,
-                    selection: Some(p.before),
+                    selection: p.before,
                 },
             );
         }
@@ -239,11 +241,11 @@ impl History {
         for r in &tail[1..] {
             forward = Transaction {
                 changes: forward.changes.compose(r.forward.changes.clone()),
-                selection: r.forward.selection.clone(),
+                selection: r.forward.selection.clone().or(forward.selection),
             };
             inverse = Transaction {
                 changes: r.inverse.changes.clone().compose(inverse.changes),
-                selection: inverse.selection,
+                selection: inverse.selection.or(r.inverse.selection.clone()),
             };
         }
         if self.saved >= first {
@@ -335,7 +337,12 @@ mod saved_tests {
         let cs = ChangeSet::from_changes(text.len_chars(), [(at, at, Some("x".to_string()))]);
         let inv = cs.invert(text);
         cs.apply(text);
-        h.record(cs, inv, Selection::point(0), Selection::point(0));
+        h.record(
+            cs,
+            inv,
+            Some(Selection::point(0)),
+            Some(Selection::point(0)),
+        );
     }
 
     #[test]
@@ -436,7 +443,7 @@ mod tests {
             let fwd = ChangeSet::from_changes(doc.len_chars(), [(i, i, Some(ch.to_string()))]);
             let inv = fwd.invert(&doc);
             fwd.apply(&mut doc);
-            h.record(fwd, inv, before, Selection::point(i + 1));
+            h.record(fwd, inv, Some(before), Some(Selection::point(i + 1)));
         }
         h.end_group();
         assert_eq!(doc.to_string(), "xyzabc");

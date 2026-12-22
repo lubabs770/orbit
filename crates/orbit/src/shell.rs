@@ -75,6 +75,7 @@ enum Target {
         bytes: usize,
         /// Revisions made by this job's chunks, to squash at the end.
         revs: Vec<usize>,
+        run: u64,
         ends_with_newline: bool,
         /// Deleted when the job ends (the runner's temporary file).
         cleanup: Option<PathBuf>,
@@ -108,6 +109,10 @@ pub struct Shell {
     outputs: Vec<(BufferId, u64, u64, Option<JobId>)>,
     /// Source buffer -> its `*run*` output buffer.
     run_buffers: HashMap<BufferId, BufferId>,
+    /// One run = the jobs one key press started: (jobs left, their revisions),
+    /// squashed into one undo step when the last one ends.
+    runs: HashMap<u64, (usize, Vec<usize>)>,
+    next_run: u64,
     /// Streams that ended while their buffer was in insert mode.
     deferred: Vec<(JobId, Result<i32, String>)>,
 }
@@ -314,7 +319,7 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
             }
             drop(ed);
             for (out, mark, cmd) in starts {
-                start_stream(shell, out, mark, cmd, cwd.clone(), live, Vec::new());
+                start_stream(shell, out, mark, cmd, cwd.clone(), live, None);
             }
             Ok(())
         }
@@ -373,8 +378,7 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
                     Some(i) => {
                         let (_, _, om, job) = sh.outputs[i];
                         if let Some(j) = job {
-                            sh.jobs.kill(j);
-                            sh.targets.remove(&j);
+                            drop_target(&mut sh, j);
                         }
                         if let Some((s, e)) = ed.buffers[&src].marks.get(om) {
                             if e > s {
@@ -409,8 +413,13 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
                 starts.push((out_mark, cmd, prep));
             }
             drop(ed);
+            let run = new_run(&mut shell.borrow_mut(), starts.len());
             for (mark, cmd, prep) in starts {
-                let id = start_stream(shell, src, mark, cmd, cwd.clone(), live, prep);
+                if let Some(r) = shell.borrow_mut().runs.get_mut(&run) {
+                    // the old output's removal joins the run's undo step
+                    r.1.extend(prep);
+                }
+                let id = start_stream(shell, src, mark, cmd, cwd.clone(), live, Some(run));
                 let mut sh = shell.borrow_mut();
                 if let Some(o) = sh.outputs.iter_mut().find(|o| o.0 == src && o.2 == mark) {
                     o.3 = Some(id);
@@ -421,6 +430,35 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
     }
 }
 
+/// One job of `run` is over; its revisions join the run's. Returns all of
+/// them once the run's last job is over.
+fn leave_run(sh: &mut Shell, run: u64, revs: Vec<usize>) -> Option<Vec<usize>> {
+    let (left, all) = sh.runs.get_mut(&run)?;
+    *left -= 1;
+    all.extend(revs);
+    if *left > 0 {
+        return None;
+    }
+    sh.runs.remove(&run).map(|(_, all)| all)
+}
+
+/// Forgets a job (re-run, new runner run) without waiting for its end.
+fn drop_target(sh: &mut Shell, id: JobId) {
+    sh.jobs.kill(id);
+    if let Some((_, Target::Stream { run, cleanup, .. })) = sh.targets.remove(&id) {
+        if let Some(p) = cleanup {
+            let _ = std::fs::remove_file(p);
+        }
+        leave_run(sh, run, Vec::new());
+    }
+}
+
+fn new_run(sh: &mut Shell, jobs: usize) -> u64 {
+    sh.next_run += 1;
+    sh.runs.insert(sh.next_run, (jobs, Vec::new()));
+    sh.next_run
+}
+
 fn start_stream(
     shell: &RefCell<Shell>,
     buf: BufferId,
@@ -428,9 +466,10 @@ fn start_stream(
     command: String,
     cwd: PathBuf,
     live: bool,
-    revs: Vec<usize>,
+    run: Option<u64>,
 ) -> JobId {
     let mut sh = shell.borrow_mut();
+    let run = run.unwrap_or_else(|| new_run(&mut sh, 1));
     let id = sh.jobs.spawn(Spec {
         command: command.clone(),
         cwd: Some(cwd),
@@ -443,7 +482,8 @@ fn start_stream(
         live,
         held: String::new(),
         bytes: 0,
-        revs,
+        revs: Vec::new(),
+        run,
         ends_with_newline: true,
         cleanup: None,
     };
@@ -577,16 +617,7 @@ fn run_command(
             .map(|(id, _)| *id)
             .collect();
         for id in old {
-            sh.jobs.kill(id);
-            if let Some((
-                _,
-                Target::Stream {
-                    cleanup: Some(p), ..
-                },
-            )) = sh.targets.remove(&id)
-            {
-                let _ = std::fs::remove_file(p);
-            }
+            drop_target(&mut sh, id);
         }
     }
     if first_chunk {
@@ -603,7 +634,7 @@ fn run_command(
     let end = ed.buffers[&out].text.len_chars();
     let mark = ed.buffers.get_mut(&out).unwrap().marks.add(end, end);
     drop(ed);
-    let id = start_stream(shell, out, mark, cmd, cwd, live, Vec::new());
+    let id = start_stream(shell, out, mark, cmd, cwd, live, None);
     if let Some((_, Target::Stream { cleanup: c, .. })) = shell.borrow_mut().targets.get_mut(&id) {
         *c = cleanup;
     }
@@ -845,6 +876,7 @@ impl App {
                 held,
                 bytes,
                 mut revs,
+                run,
                 ends_with_newline,
                 cleanup,
                 ..
@@ -863,16 +895,22 @@ impl App {
                         revs.push(r);
                     }
                 }
+                let run_revs = leave_run(&mut self.shell.borrow_mut(), run, revs);
                 {
                     let is_output_buffer =
                         self.shell.borrow().run_buffers.values().any(|b| *b == buf);
                     let mut ed = self.rt.editor.borrow_mut();
                     if let Some(b) = ed.buffers.get_mut(&buf) {
-                        // one undo step, only if the chunks are the newest revisions
-                        let n = revs.len();
-                        let count = b.history.revision_count();
-                        if n > 1 && revs.iter().copied().eq(count - n..count) {
-                            b.history.squash_last(n);
+                        // the whole run (every selection) is one undo step,
+                        // if its revisions are the newest ones
+                        if let Some(mut all) = run_revs {
+                            all.sort_unstable();
+                            all.dedup();
+                            let n = all.len();
+                            let count = b.history.revision_count();
+                            if n > 1 && n <= count && all.iter().copied().eq(count - n..count) {
+                                b.history.squash_last(n);
+                            }
                         }
                         if is_output_buffer {
                             // output buffers never hold work to lose: :q won't nag

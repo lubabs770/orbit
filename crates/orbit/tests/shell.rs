@@ -378,3 +378,46 @@ fn output_waits_out_insert_mode() {
         "undo takes the output, not the typing"
     );
 }
+
+#[test]
+fn several_selections_are_one_undo_step() {
+    let app = app("echo a\necho b\nz");
+    // a cursor on each command line; outputs stream in interleaved
+    feed(&app, "C<A-!>");
+    wait(&app);
+    assert_eq!(text(&app), "echo a\na\necho b\nb\nz");
+    feed(&app, "u");
+    assert_eq!(
+        text(&app),
+        "echo a\necho b\nz",
+        "one u undoes the whole run"
+    );
+}
+
+#[test]
+fn undoing_hidden_output_keeps_the_cursor() {
+    let app = app("sleep 0.2; echo later\nkeep");
+    feed(&app, "<A-!>");
+    feed(&app, ":e /dev/null<ret>");
+    wait(&app);
+    {
+        let mut ed = app.rt.editor.borrow_mut();
+        let id = *ed
+            .buffers
+            .iter()
+            .find(|(_, b)| b.text.to_string().starts_with("sleep"))
+            .unwrap()
+            .0;
+        ed.show_buffer(id);
+    }
+    feed(&app, "jw");
+    let before = app.rt.editor.borrow().selection().primary().head;
+    feed(&app, "u");
+    let ed = app.rt.editor.borrow();
+    assert_eq!(ed.buffer().text.to_string(), "sleep 0.2; echo later\nkeep");
+    let after = ed.selection().primary().head;
+    assert!(
+        after > 0 && after <= before,
+        "cursor stayed near {before}, got {after}"
+    );
+}

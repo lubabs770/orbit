@@ -580,8 +580,8 @@ impl Editor {
                 self.buffers.get_mut(&buf_id).unwrap().history.record(
                     txn.changes,
                     inverse,
-                    before,
-                    after,
+                    Some(before),
+                    Some(after),
                 );
             }
             let buf = self.buffers.get_mut(&buf_id).unwrap();
@@ -613,8 +613,8 @@ impl Editor {
         if let Some(syn) = &mut buf.syntax {
             syn.update(&buf.text, &spans);
         }
-        let none = Selection::point(0);
-        buf.history.record(txn.changes, inverse, none.clone(), none);
+        // no window made this edit: undo keeps the cursor where it is
+        buf.history.record(txn.changes, inverse, None, None);
         buf.modified = buf.history.is_modified();
         self.events.push(EditorEvent::BufferChanged { buffer });
     }
