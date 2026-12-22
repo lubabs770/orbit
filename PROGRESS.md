@@ -39,7 +39,14 @@ Guide: docs/user-guide.md. Example plugins: examples/.
    (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
    repo needs creating on your personal account.
 
-Nothing was tagged, released or published, and no M2 code exists.
+**M2 prototype (throwaway).** To use the night without deciding for you, I
+built the shell merge exactly as my recommendations describe, on a separate
+branch `m2-prototype` that is never merged into main. Try it with
+`git checkout m2-prototype && cargo build --release`, then type `ls` on a
+line and press `!` (notes: docs/m2-prototype.md on that branch). If you
+decide differently, delete the branch; main doesn't depend on it.
+
+Nothing was tagged, released or published, and main has no M2 code.
 
 ---
 
