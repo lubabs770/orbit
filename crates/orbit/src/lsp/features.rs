@@ -387,27 +387,44 @@ fn completion_items(result: &Value, text: &Rope, utf8: bool) -> (Vec<CompletionI
     (items.into_iter().map(|(_, i)| i).collect(), incomplete)
 }
 
-/// Words of at least 3 characters from open buffers.
-fn buffer_words(ed: &Editor, prefix: &str) -> Vec<CompletionItem> {
+/// Words of at least 3 characters from open buffers, cached per buffer
+/// version.
+fn buffer_words(ed: &Editor, lsp: &RefCell<Lsp>, prefix: &str) -> Vec<CompletionItem> {
+    let mut cache = std::mem::take(&mut lsp.borrow_mut().words);
+    cache.retain(|id, _| ed.buffers.contains_key(id));
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for b in ed.buffers.values() {
         if b.text.len_chars() > 2_000_000 {
             continue;
         }
-        for w in b.text.to_string().split(|c: char| !is_word(c)) {
-            if w.chars().count() >= 3 && w != prefix && seen.insert(w.to_string()) {
+        let entry = cache.entry(b.id).or_insert((u64::MAX, Vec::new()));
+        if entry.0 != b.version {
+            let mut words: Vec<String> = b
+                .text
+                .to_string()
+                .split(|c: char| !is_word(c))
+                .filter(|w| w.chars().count() >= 3)
+                .map(String::from)
+                .collect();
+            words.sort_unstable();
+            words.dedup();
+            *entry = (b.version, words);
+        }
+        for w in &entry.1 {
+            if w != prefix && seen.insert(w.clone()) {
                 out.push(CompletionItem {
-                    label: w.to_string(),
+                    label: w.clone(),
                     detail: String::new(),
-                    filter: w.to_string(),
-                    insert: w.to_string(),
+                    filter: w.clone(),
+                    insert: w.clone(),
                     range: None,
                     extra: Vec::new(),
                 });
             }
         }
     }
+    lsp.borrow_mut().words = cache;
     out
 }
 
@@ -446,7 +463,7 @@ fn show_completion(
         ed.text().slice(s..c).to_string()
     };
     if prefix.chars().count() >= 2 {
-        let words = buffer_words(&rt.editor.borrow(), &prefix);
+        let words = buffer_words(&rt.editor.borrow(), lsp, &prefix);
         let have: std::collections::HashSet<String> =
             items.iter().map(|i| i.label.clone()).collect();
         items.extend(words.into_iter().filter(|w| !have.contains(&w.label)));
@@ -455,6 +472,7 @@ fn show_completion(
     if shown.is_empty() {
         return close_completion(rt, lsp);
     }
+    let cursor = word_start(&rt.editor.borrow()).1;
     lsp.borrow_mut().completion = Some(Completion {
         buf,
         items,
@@ -462,6 +480,7 @@ fn show_completion(
         selected: 0,
         moved: false,
         incomplete,
+        cursor,
     });
     refresh_popup(rt, lsp);
 }
@@ -547,16 +566,28 @@ pub fn move_completion(rt: &Runtime, lsp: &RefCell<Lsp>, delta: isize) {
 pub fn accept_completion(rt: &Runtime, lsp: &RefCell<Lsp>) {
     let item = {
         let l = lsp.borrow();
-        l.completion
-            .as_ref()
-            .and_then(|c| c.shown.get(c.selected).map(|i| c.items[*i].clone()))
+        l.completion.as_ref().and_then(|c| {
+            c.shown
+                .get(c.selected)
+                .map(|i| (c.items[*i].clone(), c.cursor))
+        })
     };
     close_completion(rt, lsp);
-    let Some(item) = item else { return };
+    let Some((item, reply_cursor)) = item else {
+        return;
+    };
     rt.as_command(|| {
         let mut ed = rt.editor.borrow_mut();
         let (start, cursor) = word_start(&ed);
-        let (from, to) = item.range.unwrap_or((start, cursor));
+        // the server's range is for the text when it replied: typing or
+        // backspacing since then moved its end with the cursor
+        let (from, to) = match item.range {
+            Some((f, t)) => {
+                let t = (t as isize + cursor as isize - reply_cursor as isize).max(cursor as isize);
+                (f.min(cursor), t as usize)
+            }
+            None => (start, cursor),
+        };
         // the same span around every cursor
         let (back, ahead) = (cursor.saturating_sub(from), to.saturating_sub(cursor));
         let doc = ed.text().clone();
@@ -925,7 +956,10 @@ pub fn jump_to(rt: &Runtime, uri: &str, pos: &Value, utf8: bool) {
 }
 
 pub fn jump_to_path(rt: &Runtime, path: &Path, pos: &Value, utf8: bool) {
-    let _ = rt.dispatch("file.open", &vec![path.display().to_string()], None);
+    if let Err(e) = rt.dispatch("file.open", &vec![path.display().to_string()], None) {
+        rt.editor.borrow_mut().error(e);
+        return;
+    }
     let mut ed = rt.editor.borrow_mut();
     let c = pos_to_char(ed.text(), pos, utf8);
     ed.set_selection(orbit_core::selection::Selection::point(c));
@@ -1131,8 +1165,13 @@ fn pump(
         let msg = lsp.borrow_mut().recv_timeout(left);
         let Some(msg) = msg else { continue };
         let handled = lsp.borrow_mut().handle(msg, &mut rt.editor.borrow_mut());
-        if let Some(h) = handled {
-            apply_handled(rt, lsp, host, h);
+        match handled {
+            // formatting replies and diagnostics now; anything that could
+            // switch buffers or open a picker waits for the main loop
+            Some(h @ Handled::Reply(_, Pending::Format { .. }, _))
+            | Some(h @ Handled::Notification(..)) => apply_handled(rt, lsp, host, h),
+            Some(h) => lsp.borrow_mut().deferred.push(h),
+            None => {}
         }
     }
     true
@@ -1174,13 +1213,20 @@ fn run_formatter(rt: &Runtime, buf: BufferId, cmd: &str, path: &Path) -> Result<
         )
     };
     let cmd = cmd.replace("%f", &sh_quote(&path.display().to_string()));
-    let mut child = crate::jobs::shell_command(&cmd)
+    let mut command = crate::jobs::shell_command(&cmd);
+    command
         .current_dir(cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{cmd}: {e}"))?;
+        .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    {
+        // its own group, so a timeout can kill whatever it started
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|e| format!("{cmd}: {e}"))?;
+    let pid = child.id();
     let mut stdin = child.stdin.take().unwrap();
     std::thread::spawn(move || {
         let _ = stdin.write_all(text.as_bytes());
@@ -1189,10 +1235,13 @@ fn run_formatter(rt: &Runtime, buf: BufferId, cmd: &str, path: &Path) -> Result<
     std::thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
     });
-    let out = rx
-        .recv_timeout(SYNC_TIMEOUT)
-        .map_err(|_| format!("`{cmd}` took too long; saved without formatting"))?
-        .map_err(|e| e.to_string())?;
+    let out = match rx.recv_timeout(SYNC_TIMEOUT) {
+        Ok(r) => r.map_err(|e| e.to_string())?,
+        Err(_) => {
+            crate::jobs::kill_tree(pid);
+            return Err(format!("`{cmd}` took too long; saved without formatting"));
+        }
+    };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
@@ -1254,7 +1303,13 @@ fn save(
             rt.editor.borrow_mut().error(e);
         }
     }
-    rt.editor.borrow_mut().run_builtin(name, args)?;
+    {
+        let mut ed = rt.editor.borrow_mut();
+        if ed.buffer().id != buf && ed.buffers.contains_key(&buf) {
+            ed.show_buffer(buf);
+        }
+        ed.run_builtin(name, args)?;
+    }
     lint(rt, shell, buf);
     Ok(())
 }

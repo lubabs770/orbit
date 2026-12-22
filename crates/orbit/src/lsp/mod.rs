@@ -22,6 +22,8 @@ use serde_json::{json, Value};
 
 use transport::{Conn, Incoming};
 
+const INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// What a request was for, so its reply can be handled.
 #[derive(Debug, Clone)]
 pub enum Pending {
@@ -55,6 +57,7 @@ pub struct Server {
     /// Messages held until `initialize` is answered.
     queue: Vec<Value>,
     pub caps: Value,
+    started: std::time::Instant,
     /// Positions count UTF-8 bytes (negotiated) instead of UTF-16 units.
     pub utf8: bool,
     pub settings: Value,
@@ -87,6 +90,8 @@ pub struct Completion {
     /// Moved with the arrows: Enter accepts only then.
     pub moved: bool,
     pub incomplete: bool,
+    /// The cursor when the items arrived: their ranges are relative to it.
+    pub cursor: usize,
 }
 
 pub struct Lsp {
@@ -102,6 +107,11 @@ pub struct Lsp {
     /// aren't open).
     pub raw_diags: HashMap<String, Vec<Value>>,
     pub completion: Option<Completion>,
+    /// Words of each buffer at a version, for completion without a server.
+    pub words: HashMap<BufferId, (u64, Vec<String>)>,
+    /// Replies held back while a save waits on the formatter (a jump
+    /// arriving then would change which buffer gets saved).
+    pub deferred: Vec<Handled>,
 }
 
 impl Default for Lsp {
@@ -118,6 +128,8 @@ impl Default for Lsp {
             woken: Arc::new(AtomicBool::new(false)),
             raw_diags: HashMap::new(),
             completion: None,
+            words: HashMap::new(),
+            deferred: Vec::new(),
         }
     }
 }
@@ -232,7 +244,8 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(b) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(b);
                 i += 3;
                 continue;
@@ -330,6 +343,17 @@ impl Lsp {
         if s.ready {
             s.conn.send(msg);
         } else {
+            // back-to-back full-text changes: only the newest matters (a
+            // change followed by a request must stay before it)
+            if let Some(last) = s.queue.last_mut() {
+                if method == "textDocument/didChange"
+                    && last["method"] == method
+                    && last["params"]["textDocument"]["uri"] == msg["params"]["textDocument"]["uri"]
+                {
+                    *last = msg;
+                    return;
+                }
+            }
             s.queue.push(msg);
         }
     }
@@ -351,6 +375,21 @@ impl Lsp {
     /// Opens documents for new buffers (starting servers as needed), sends
     /// changes, saves and closes. Call after anything may have edited.
     pub fn sync(&mut self, rt: &orbit_lua::Runtime) {
+        // a server that never answers `initialize` is given up on
+        for (i, slot) in self.servers.iter_mut().enumerate() {
+            if slot
+                .as_ref()
+                .is_some_and(|s| !s.ready && s.started.elapsed() > INIT_TIMEOUT)
+            {
+                let s = slot.take().unwrap();
+                rt.editor.borrow_mut().error(format!(
+                    "language server {} did not start (:health, :lsp-restart)",
+                    s.name
+                ));
+                self.docs.retain(|_, d| d.server != i);
+                self.pending.retain(|(srv, _), _| *srv != i);
+            }
+        }
         let ed = rt.editor.borrow();
         let new: Vec<(BufferId, PathBuf)> = ed
             .buffers
@@ -456,6 +495,7 @@ impl Lsp {
             conn,
             next_id: 0,
             ready: false,
+            started: std::time::Instant::now(),
             queue: Vec::new(),
             caps: Value::Null,
             utf8: false,
@@ -698,6 +738,16 @@ mod tests {
         assert!(u.starts_with("file:///"), "{u}");
         assert!(u.contains("a%20b"));
         assert_eq!(uri_to_path(&u).unwrap(), p);
+        // garbage after % never panics
+        assert!(uri_to_path("file:///tmp/%a€x").is_some());
+    }
+
+    #[test]
+    fn form_feeds_are_not_line_breaks() {
+        // LSP counts only \n, \r\n and \r
+        let t = Rope::from_str("a\x0cb\nc");
+        assert_eq!(t.len_lines(), 2);
+        assert_eq!(pos_to_char(&t, &json!({"line":1,"character":0}), false), 4);
     }
 
     #[test]

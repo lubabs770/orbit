@@ -92,8 +92,16 @@ while True:
             result = {"contents": {"kind": "markdown",
                                    "value": "```\ndocs for %s\n```" % word_at(text, p["position"])}}
         elif method == "textDocument/completion":
+            # like real servers: a textEdit over the typed word
+            pos = p["position"]
+            line = text.split("\n")[pos["line"]]
+            start = pos["character"]
+            while start > 0 and (line[start - 1].isalnum() or line[start - 1] == "_"):
+                start -= 1
+            rng = {"start": {"line": pos["line"], "character": start}, "end": pos}
             result = {"isIncomplete": False, "items": [
-                {"label": "alpha", "detail": "first"}, {"label": "alphabet"}, {"label": "beta"}]}
+                {"label": l, "textEdit": {"range": rng, "newText": l}, **extra}
+                for l, extra in [("alpha", {"detail": "first"}), ("alphabet", {}), ("beta", {})]]}
         elif method == "textDocument/definition":
             occ = occurrences(text, word_at(text, p["position"]))
             result = {"uri": uri, "range": occ[0]} if occ else None

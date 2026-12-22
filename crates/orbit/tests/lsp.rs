@@ -200,6 +200,35 @@ fn health_lists_servers() {
     assert!(t.contains("✓ server fake"), "{t}");
 }
 
+#[test]
+fn completion_after_backspace_keeps_text_after_the_cursor() {
+    let (app, _d) = app(")\n");
+    feed(&app, "ial");
+    assert!(app.wait_until(T, |a| !popup(a).is_empty()));
+    feed(&app, "<bs><tab>");
+    assert_eq!(text(&app), "alpha)\n");
+}
+
+#[test]
+fn ctrl_x_completes_words_without_a_server() {
+    let app = App::new(AppOptions {
+        clean: true,
+        config_dir: None,
+        runtime_dir: default_runtime_dir(),
+        palette: None,
+    })
+    .unwrap();
+    app.rt
+        .exec("orbit.option.set('completion_auto', false)", "t")
+        .unwrap();
+    feed(&app, "ihello<ret>he");
+    assert!(popup(&app).is_empty(), "not automatic");
+    feed(&app, "<C-x>");
+    assert_eq!(popup(&app), vec!["hello"]);
+    feed(&app, "<tab>");
+    assert!(text(&app).starts_with("hello"));
+}
+
 /// Against a real server (clangd), when installed: `cargo test -- --ignored`.
 #[test]
 #[ignore]

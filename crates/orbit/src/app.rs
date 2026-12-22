@@ -177,8 +177,14 @@ impl App {
         if self.popup_key(&key) {
             return;
         }
+        let was_open = self.lsp.borrow().completion.is_some();
+        let was_insert = self.rt.editor.borrow().mode == orbit_core::Mode::Insert;
         let _ = self.rt.handle_key(key);
-        self.after_key(&key);
+        if !was_insert {
+            // the key that entered insert mode typed nothing
+            return;
+        }
+        self.after_key(&key, was_open);
     }
 
     /// Keys the completion list or a hover take; `true` if consumed.
@@ -216,7 +222,7 @@ impl App {
     }
 
     /// Completion as you type, and signature help, after a key in insert mode.
-    fn after_key(&self, key: &Key) {
+    fn after_key(&self, key: &Key, was_open: bool) {
         let (rt, lsp) = (&self.rt, &self.lsp);
         let (insert, auto) = {
             let ed = rt.editor.borrow();
@@ -233,7 +239,11 @@ impl App {
             }
             return;
         }
-        let open = lsp.borrow().completion.is_some();
+        // opened by this very key (<C-x>): leave it open
+        let open = was_open && lsp.borrow().completion.is_some();
+        if !was_open && lsp.borrow().completion.is_some() && key.mods.ctrl {
+            return;
+        }
         match key.code {
             KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt => {
                 let word = c.is_alphanumeric() || c == '_';
@@ -273,7 +283,11 @@ impl App {
     pub fn poll_lsp(&self) -> bool {
         self.lsp.borrow_mut().sync(&self.rt);
         let start = std::time::Instant::now();
-        let mut any = false;
+        let deferred = std::mem::take(&mut self.lsp.borrow_mut().deferred);
+        let mut any = !deferred.is_empty();
+        for h in deferred {
+            crate::lsp::apply_handled(&self.rt, &self.lsp, &self.host, h);
+        }
         while start.elapsed() < std::time::Duration::from_millis(10) {
             let msg = self.lsp.borrow_mut().try_recv();
             let Some(msg) = msg else { break };
