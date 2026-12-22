@@ -10,7 +10,8 @@ agent-native state over a local socket.
 ```sh
 # macOS (Apple Silicon) and Linux (x86_64)
 curl -fsSL https://orbit-editor.pages.dev/install.sh | sh
-
+```
+```
 # Windows (PowerShell)
 irm https://orbit-editor.pages.dev/install.ps1 | iex
 ```
