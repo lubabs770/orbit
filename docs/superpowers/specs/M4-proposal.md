@@ -11,7 +11,7 @@ Sam answered by SMS on **2026-12-22**: go, **all fourteen as recommended**.
 | # | Decision | Final |
 | --- | --- | --- |
 | 0 | Shape | Three PRs in order: **M4a** process buffers, **M4b** editable output + file manager, **M4c** runbooks. |
-| 1 | Process buffers | A PTY (`portable-pty`); the buffer is plain editable text, colour and cursor codes stripped. |
+| 1 | Process buffers | A PTY; the buffer is plain editable text, colour and cursor codes stripped. *Built with `libc::openpty` (already a dependency) instead of `portable-pty` (9 more crates); Windows gets pipes for now.* |
 | 2 | Input | Comint style: text after the last output is the input; `Enter` sends, `Alt-p`/`Alt-n` history, `Ctrl-c`/`Ctrl-d` go to the program. |
 | 3 | Send to REPL | `orbit.repl` table per language; `<space>e` sends selections, starting the REPL if needed. |
 | 4 | Closing | Closing kills the process; quitting with live ones asks once. |
