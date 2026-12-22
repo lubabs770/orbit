@@ -133,7 +133,13 @@ fn space_i_rewrites_each_selection_with_only_the_selection_sent() {
     feed(&a, "xs(foo|bar)<ret>");
     assert_eq!(a.rt.editor.borrow().selection().len(), 2);
     feed(&a, "<space>iupper case<ret>");
+    assert_eq!(
+        a.rt.eval_json("orbit.ai_pending()").unwrap(),
+        2,
+        "statusline sees two out"
+    );
     settle(&a);
+    assert_eq!(a.rt.eval_json("orbit.ai_pending()").unwrap(), 0);
     assert_eq!(text(&a), "let FOO = BAR;\nsecret();\n", "{}", msg(&a));
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2, "one request per selection");
@@ -156,6 +162,7 @@ fn space_i_rewrites_each_selection_with_only_the_selection_sent() {
 fn a_cursor_inserts_with_the_whole_file_as_context() {
     let (port, seen) = stub(upper);
     let a = app(port, "anthropic");
+    a.rt.exec(r#"orbit.ai.prices.m1 = { 1, 2 }"#, "=t").unwrap();
     load(&a, "fn a() {}\n\nfn b() {}\n");
     feed(&a, "j<space>iwrite a comment<ret>");
     settle(&a);
@@ -166,6 +173,13 @@ fn a_cursor_inserts_with_the_whole_file_as_context() {
         "{body}"
     );
     assert!(body.contains("<<CURSOR>>"));
+    // the prompt remembers the instruction
+    feed(&a, "<space>i<A-p>");
+    assert_eq!(
+        a.rt.editor.borrow().prompt.as_ref().unwrap().input,
+        "write a comment"
+    );
+    feed(&a, "<esc>");
 }
 
 #[test]

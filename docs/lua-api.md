@@ -184,6 +184,23 @@ orbit.exec({ "git", "status" }, { cwd = dir })  -- waits: {code=, stdout=, stder
 Commands: `adapter.open`, `adapter.apply`, `adapter.refresh`,
 `adapter.confirm`, `files.parent`, `git.branches`.
 
+## AI
+```lua
+orbit.ai.providers.NAME = {
+  format = "anthropic" | "openai", url = "...", model = "...",
+  effort = "low",           -- Anthropic: output_config.effort
+  max_tokens = 16000,
+  key_env = "ANTHROPIC_API_KEY", key_cmd = "...",   -- else the `ant` sign-in (Anthropic)
+  fallbacks = "default",    -- Anthropic server-side refusal fallback
+}
+orbit.ai.use = { edit = "claude", ask = "claude", ghost = "haiku" }
+orbit.ai.file_lines = 3000                      -- a cursor-only action's context
+orbit.ai.prices["model"] = { input, output, cache_read }  -- $ per million tokens
+orbit.ai_pending()                              -- requests still out
+```
+Commands: `ai.edit` (`<space>i`, `:ai <instruction>`), `ai.ask` (`<space>I`,
+`:ai-ask`), `ai.log` (`:ai-log`).
+
 ## Runbooks and folds
 ```lua
 orbit.runbook.fold_over = 10               -- fold output longer than this

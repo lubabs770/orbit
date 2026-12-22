@@ -127,6 +127,16 @@ impl App {
         let procs = Rc::new(RefCell::new(crate::process::Procs::default()));
         crate::git::lua_api(&rt).map_err(|e| e.to_string())?;
         crate::process::lua_api(&rt, &procs).map_err(|e| e.to_string())?;
+        {
+            // the statusline's AI spinner asks this
+            let shell = shell.clone();
+            let f = rt
+                .lua
+                .create_function(move |_, ()| Ok(crate::shell::ai_pending(&shell.borrow())))
+                .map_err(|e| e.to_string())?;
+            let orbit: mlua::Table = rt.lua.globals().get("orbit").map_err(|e| e.to_string())?;
+            orbit.set("ai_pending", f).map_err(|e| e.to_string())?;
+        }
         let adapters = Rc::new(RefCell::new(crate::adapter::Adapters::default()));
         crate::adapter::lua_api(&rt, &adapters).map_err(|e| e.to_string())?;
         {

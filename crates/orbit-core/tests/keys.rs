@@ -460,3 +460,21 @@ fn process_buffer_closes_despite_typed_text() {
     feed(&mut ed, ":bc<ret>");
     assert!(!ed.buffers.contains_key(&id));
 }
+
+#[test]
+fn prompts_remember_what_was_entered() {
+    let mut ed = editor("#[a|]#bc\n");
+    feed(&mut ed, ":set tab_width 2<ret>:set tab_width 4<ret>");
+    feed(&mut ed, ":<A-p>");
+    assert_eq!(ed.prompt.as_ref().unwrap().input, "set tab_width 4");
+    feed(&mut ed, "<A-p>");
+    assert_eq!(ed.prompt.as_ref().unwrap().input, "set tab_width 2");
+    feed(&mut ed, "<A-n><A-n>");
+    assert_eq!(
+        ed.prompt.as_ref().unwrap().input,
+        "",
+        "past the newest: empty again"
+    );
+    feed(&mut ed, "<up><ret>");
+    assert_eq!(ed.options.tab_width, 4);
+}

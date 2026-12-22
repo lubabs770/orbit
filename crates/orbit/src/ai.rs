@@ -219,8 +219,46 @@ pub fn resolve_auth(p: &Provider) -> Result<Auth, String> {
     Ok(Auth::None)
 }
 
-/// The reply's text and a usage note for the log, or why it failed.
-pub fn parse_reply(format: &str, raw: &str) -> Result<(String, String), String> {
+/// Tokens a reply used, for the log.
+#[derive(Debug, Default, PartialEq)]
+pub struct Usage {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+    pub cut_off: bool,
+}
+
+impl Usage {
+    /// "12 tokens in, 3 out, ~$0.0001" with prices from `orbit.ai.prices`
+    /// (dollars per million tokens: { in, out, cache_read }).
+    pub fn note(&self, rt: &Runtime) -> String {
+        let mut s = format!("{} tokens in, {} out", self.input, self.output);
+        if self.cached > 0 {
+            s.push_str(&format!(", {} from cache", self.cached));
+        }
+        let price = |i: usize| -> Option<f64> {
+            let orbit: Table = rt.lua.globals().get("orbit").ok()?;
+            let ai: Table = orbit.get("ai").ok()?;
+            let prices: Table = ai.get("prices").ok()?;
+            let p: Table = prices.get(self.model.as_str()).ok()?;
+            p.get(i).ok()
+        };
+        if let (Some(pin), Some(pout)) = (price(1), price(2)) {
+            let pc = price(3).unwrap_or(pin);
+            let fresh = self.input.saturating_sub(self.cached) as f64;
+            let usd = (fresh * pin + self.cached as f64 * pc + self.output as f64 * pout) / 1e6;
+            s.push_str(&format!(", about ${usd:.4}"));
+        }
+        if self.cut_off {
+            s.push_str(" (cut off at max_tokens)");
+        }
+        s
+    }
+}
+
+/// The reply's text and what it used, or why it failed.
+pub fn parse_reply(format: &str, raw: &str) -> Result<(String, Usage), String> {
     let v: Value = serde_json::from_str(raw.trim()).map_err(|_| {
         let first = raw
             .lines()
@@ -234,17 +272,21 @@ pub fn parse_reply(format: &str, raw: &str) -> Result<(String, String), String> 
     if let Some(msg) = v["error"]["message"].as_str() {
         return Err(format!("ai: {msg}"));
     }
+    let u = &v["usage"];
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let model = v["model"].as_str().unwrap_or("").to_string();
     if format == "openai" {
         let text = v["choices"][0]["message"]["content"]
             .as_str()
             .ok_or("ai: reply has no text")?;
-        let u = &v["usage"];
-        let note = format!(
-            "{} tokens in, {} out",
-            u["prompt_tokens"].as_u64().unwrap_or(0),
-            u["completion_tokens"].as_u64().unwrap_or(0)
-        );
-        return Ok((strip_fences(text), note));
+        let usage = Usage {
+            model,
+            input: n("prompt_tokens"),
+            output: n("completion_tokens"),
+            cut_off: v["choices"][0]["finish_reason"] == "length",
+            ..Default::default()
+        };
+        return Ok((strip_fences(text), usage));
     }
     if v["stop_reason"] == "refusal" {
         return Err("ai: the model declined this request".into());
@@ -260,19 +302,16 @@ pub fn parse_reply(format: &str, raw: &str) -> Result<(String, String), String> 
         .filter(|b| b["type"] == "text")
         .filter_map(|b| b["text"].as_str())
         .collect();
-    let u = &v["usage"];
-    let mut note = format!(
-        "{} tokens in, {} out",
-        u["input_tokens"].as_u64().unwrap_or(0),
-        u["output_tokens"].as_u64().unwrap_or(0)
-    );
-    if let Some(c) = u["cache_read_input_tokens"].as_u64().filter(|c| *c > 0) {
-        note.push_str(&format!(", {c} from cache"));
-    }
-    if v["stop_reason"] == "max_tokens" {
-        note.push_str(" (cut off at max_tokens)");
-    }
-    Ok((strip_fences(&text), note))
+    let cached = n("cache_read_input_tokens");
+    let usage = Usage {
+        model,
+        // Anthropic counts cache reads apart from input_tokens
+        input: n("input_tokens") + cached + n("cache_creation_input_tokens"),
+        output: n("output_tokens"),
+        cached,
+        cut_off: v["stop_reason"] == "max_tokens",
+    };
+    Ok((strip_fences(&text), usage))
 }
 
 /// Models wrap code in ``` fences despite being asked not to: unwrap a
@@ -455,9 +494,10 @@ mod tests {
     fn replies_parse_per_format() {
         let a = r#"{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"FOO"}],
             "stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":5}}"#;
+        let (text, u) = parse_reply("anthropic", a).unwrap();
         assert_eq!(
-            parse_reply("anthropic", a).unwrap(),
-            ("FOO".into(), "10 tokens in, 2 out, 5 from cache".into())
+            (text.as_str(), u.input, u.output, u.cached),
+            ("FOO", 15, 2, 5)
         );
         let fb = r#"{"content":[{"type":"text","text":"x"},{"type":"fallback"},{"type":"text","text":"y"}],"usage":{}}"#;
         assert_eq!(parse_reply("anthropic", fb).unwrap().0, "y");
@@ -468,10 +508,8 @@ mod tests {
         );
         assert!(parse_reply("anthropic", r#"{"stop_reason":"refusal","content":[]}"#).is_err());
         let o = r#"{"choices":[{"message":{"content":"```rust\nlet x = 1;\n```"}}],"usage":{"prompt_tokens":3,"completion_tokens":4}}"#;
-        assert_eq!(
-            parse_reply("openai", o).unwrap(),
-            ("let x = 1;\n".into(), "3 tokens in, 4 out".into())
-        );
+        let (text, u) = parse_reply("openai", o).unwrap();
+        assert_eq!((text.as_str(), u.input, u.output), ("let x = 1;\n", 3, 4));
         assert!(parse_reply("openai", "<html>502</html>")
             .unwrap_err()
             .contains("not a JSON reply"));

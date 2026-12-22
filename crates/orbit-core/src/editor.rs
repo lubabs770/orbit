@@ -231,6 +231,8 @@ pub struct Prompt {
     pub kind: PromptKind,
     pub label: String,
     pub input: String,
+    /// Where `Alt-p`/`Alt-n` are in this label's history.
+    pub hist: Option<usize>,
 }
 
 /// What the caller should do after a key.
@@ -399,6 +401,8 @@ pub struct Editor {
     /// The live process buffers `:q` last warned about; it warns again
     /// when they change.
     pub quit_warned: Vec<BufferId>,
+    /// What was entered in each prompt, by label, oldest first.
+    pub prompt_history: HashMap<String, Vec<String>>,
     /// Last regex used by `select.regex`, for `n`.
     pub last_search: Option<String>,
     /// Insert mode was entered by append (`a`); leaving it shrinks back.
@@ -438,6 +442,7 @@ impl Editor {
             theme: crate::theme::Theme::terminal(None),
             should_quit: false,
             quit_warned: Vec::new(),
+            prompt_history: HashMap::new(),
             last_search: None,
             insert_append: false,
             custom_modes: Default::default(),
@@ -984,6 +989,7 @@ impl Editor {
             kind,
             label: label.to_string(),
             input: String::new(),
+            hist: None,
         });
     }
 
@@ -996,8 +1002,17 @@ impl Editor {
                     self.prompt = None;
                 }
             }
+            KeyCode::Up | KeyCode::Down => return self.prompt_recall(key.code == KeyCode::Up),
+            KeyCode::Char('p' | 'n') if key.mods.alt => {
+                return self.prompt_recall(key.code == KeyCode::Char('p'))
+            }
             KeyCode::Enter => {
                 let p = self.prompt.take().unwrap();
+                if !p.input.trim().is_empty() {
+                    let h = self.prompt_history.entry(p.label.clone()).or_default();
+                    h.retain(|e| *e != p.input);
+                    h.push(p.input.clone());
+                }
                 return match p.kind {
                     PromptKind::Input { command } => Dispatch::Run {
                         name: command,
@@ -1022,6 +1037,28 @@ impl Editor {
             KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt => prompt.input.push(c),
             _ => return Dispatch::Ignored,
         }
+        Dispatch::Handled
+    }
+
+    /// Replaces the prompt's input with an older (`back`) or newer entry
+    /// from what was entered at this prompt before.
+    fn prompt_recall(&mut self, back: bool) -> Dispatch {
+        let prompt = self.prompt.as_mut().expect("prompt open");
+        let Some(h) = self
+            .prompt_history
+            .get(&prompt.label)
+            .filter(|h| !h.is_empty())
+        else {
+            return Dispatch::Handled;
+        };
+        let next = match (prompt.hist, back) {
+            (None, true) => Some(h.len() - 1),
+            (None, false) => None,
+            (Some(i), true) => Some(i.saturating_sub(1)),
+            (Some(i), false) => (i + 1 < h.len()).then_some(i + 1),
+        };
+        prompt.input = next.map(|i| h[i].clone()).unwrap_or_default();
+        prompt.hist = next;
         Dispatch::Handled
     }
 

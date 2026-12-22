@@ -802,6 +802,17 @@ fn ai_start(
     Ok(())
 }
 
+/// AI requests still waiting for a reply (the statusline spinner).
+pub fn ai_pending(sh: &Shell) -> usize {
+    sh.targets
+        .values()
+        .filter(|(_, t)| match t {
+            Target::Collect { batch, .. } => sh.batches.get(batch).is_some_and(|b| b.ai.is_some()),
+            _ => false,
+        })
+        .count()
+}
+
 /// The char offset at the end of `line`, before its line break.
 pub(crate) fn line_end_of(text: &orbit_core::Rope, line: usize) -> usize {
     let start = text.line_to_char(line);
@@ -1332,8 +1343,8 @@ impl App {
                         let mut out = s.out.clone();
                         if let Some(format) = &bt.ai {
                             match crate::ai::parse_reply(format, &out) {
-                                Ok((text, note)) => {
-                                    notes.push(note);
+                                Ok((text, usage)) => {
+                                    notes.push(usage.note(&self.rt));
                                     out = text;
                                 }
                                 Err(e) => {

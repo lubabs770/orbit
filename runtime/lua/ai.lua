@@ -36,10 +36,25 @@ orbit.ai = {
   use = { edit = "claude", ask = "claude", ghost = "haiku" },
   -- a cursor-only action sends the whole file up to this many lines
   file_lines = 3000,
+  -- dollars per million tokens { in, out, cache read }, for the estimate
+  -- in *ai-log*. Estimates only: check the providers' current prices.
+  prices = {
+    ["claude-opus-5-5"] = { 4, 20, 0.20 },
+    ["claude-sonnet-5-5"] = { 2, 10, 0.10 },
+    ["claude-haiku-5-5"] = { 0.10, 0.50, 0.01 },
+  },
 }
+
+-- statusline: shown while AI requests are out
+if orbit.ai_pending and orbit.statusline then
+  table.insert(orbit.statusline.right, 1, function()
+    local n = orbit.ai_pending()
+    if n == 0 then return "" end
+    return { text = " ⋯ ai" .. (n > 1 and (" " .. n) or "") .. " ", style = "ui.statusline.hint" }
+  end)
+end
 
 orbit.keymap.set("normal", "<space>i", "ai.edit", { desc = "AI: rewrite selections" })
 orbit.keymap.set("select", "<space>i", "ai.edit", { desc = "AI: rewrite selections" })
 orbit.keymap.set("normal", "<space>I", "ai.ask", { desc = "AI: ask about this" })
 orbit.keymap.set("select", "<space>I", "ai.ask", { desc = "AI: ask about this" })
-
