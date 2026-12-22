@@ -1,0 +1,14 @@
+# The docs site (mdBook), built from docs/ by .github/workflows/docs.yml
+# and served at https://lubabs770.github.io/orbit/
+[book]
+title = "Orbit"
+description = "A hackable modal text editor: Rust core, Lua config, Helix selections, the shell and the buffer merged."
+src = "docs"
+
+[build]
+build-dir = "target/book"
+
+[output.html]
+git-repository-url = "https://github.com/lubabs770/orbit"
+edit-url-template = "https://github.com/lubabs770/orbit/edit/main/{path}"
+site-url = "/orbit/"

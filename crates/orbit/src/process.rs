@@ -347,7 +347,7 @@ fn spawn(command: &str, cwd: &std::path::Path) -> Result<Spawned, String> {
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut size,
+            std::ptr::addr_of_mut!(size),
         )
     };
     if r != 0 {
