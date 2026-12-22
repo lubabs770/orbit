@@ -7,17 +7,17 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::Arc;
 
 pub type JobId = u64;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum JobMsg {
-    /// A chunk of output (stdout and stderr interleaved), whole lines when
-    /// the program writes whole lines.
-    Out(JobId, String),
+    /// A chunk of output, whole lines when the program writes whole lines;
+    /// `true` when it came from stderr.
+    Out(JobId, String, bool),
     /// Exit code, or why it could not run / was killed.
     Done(JobId, Result<i32, String>),
 }
@@ -32,11 +32,16 @@ pub struct Spec {
 
 /// `$SHELL -c` on Unix (fallback `/bin/sh`), `cmd /C` on Windows.
 pub fn shell_command(command: &str) -> Command {
-    let mut c = if cfg!(windows) {
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.args(["/C", command]);
+        // raw: cmd parses its own command line; MSVC quoting would mangle `"`
+        c.arg("/C").raw_arg(command);
         c
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut c = {
         let sh = std::env::var("SHELL")
             .ok()
             .filter(|s| !s.is_empty())
@@ -51,12 +56,33 @@ pub fn shell_command(command: &str) -> Command {
     c
 }
 
+/// Messages buffered before job threads wait: bounds memory when a
+/// program prints faster than the editor applies it.
+const BACKLOG: usize = 4096;
+
+/// Kills a job's whole process tree: the shell and whatever it started.
+fn kill_tree(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: plain syscall; a negative pid targets the job's process group
+    // (each job is spawned as its own group leader).
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 pub struct Jobs {
-    tx: Sender<JobMsg>,
+    tx: SyncSender<JobMsg>,
     rx: Receiver<JobMsg>,
     wake: Arc<dyn Fn() + Send + Sync>,
     next: JobId,
-    running: HashMap<JobId, (String, Arc<Mutex<Child>>)>,
+    /// Running jobs: command and process id.
+    running: HashMap<JobId, (String, u32)>,
     queued: VecDeque<(JobId, Spec)>,
     /// Most jobs run at once; the rest wait in `queued`.
     pub max: usize,
@@ -64,7 +90,7 @@ pub struct Jobs {
 
 impl Default for Jobs {
     fn default() -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(BACKLOG);
         Jobs {
             tx,
             rx,
@@ -101,6 +127,11 @@ impl Jobs {
         if let Some(d) = &spec.cwd {
             cmd.current_dir(d);
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         cmd.stdin(if spec.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -123,26 +154,25 @@ impl Jobs {
                 let _ = stdin.write_all(input.as_bytes());
             });
         }
-        let readers: Vec<Box<dyn Read + Send>> = [
+        let readers: Vec<(Box<dyn Read + Send>, bool)> = [
             child
                 .stdout
                 .take()
-                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+                .map(|s| (Box::new(s) as Box<dyn Read + Send>, false)),
             child
                 .stderr
                 .take()
-                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+                .map(|s| (Box::new(s) as Box<dyn Read + Send>, true)),
         ]
         .into_iter()
         .flatten()
         .collect();
-        let child = Arc::new(Mutex::new(child));
-        self.running.insert(id, (spec.command, child.clone()));
+        self.running.insert(id, (spec.command, child.id()));
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let handles: Vec<_> = readers
                 .into_iter()
-                .map(|r| {
+                .map(|(r, is_err)| {
                     let (tx, wake) = (tx.clone(), wake.clone());
                     std::thread::spawn(move || {
                         let mut r = BufReader::new(r);
@@ -150,7 +180,7 @@ impl Jobs {
                         while matches!(r.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
                             let s = String::from_utf8_lossy(&buf).replace("\r\n", "\n");
                             buf.clear();
-                            if tx.send(JobMsg::Out(id, s)).is_err() {
+                            if tx.send(JobMsg::Out(id, s, is_err)).is_err() {
                                 return;
                             }
                             wake();
@@ -161,11 +191,11 @@ impl Jobs {
             for h in handles {
                 let _ = h.join();
             }
-            let status = child
-                .lock()
-                .map_err(|e| e.to_string())
-                .and_then(|mut c| c.wait().map_err(|e| e.to_string()));
-            let code = status.map(|s| s.code().unwrap_or(-1));
+            // the waiter owns the child; kill() goes by pid, never waits here
+            let code = child
+                .wait()
+                .map(|s| s.code().unwrap_or(-1))
+                .map_err(|e| e.to_string());
             let _ = tx.send(JobMsg::Done(id, code));
             wake();
         });
@@ -188,15 +218,19 @@ impl Jobs {
     }
 
     pub fn kill(&mut self, id: JobId) {
-        if let Some((_, c)) = self.running.get(&id) {
-            if let Ok(mut c) = c.lock() {
-                let _ = c.kill();
-            }
+        if let Some((_, pid)) = self.running.get(&id) {
+            kill_tree(*pid);
         }
         if let Some(i) = self.queued.iter().position(|(q, _)| *q == id) {
             self.queued.remove(i);
-            let _ = self.tx.send(JobMsg::Done(id, Err("cancelled".into())));
+            let _ = self.tx.try_send(JobMsg::Done(id, Err("cancelled".into())));
+            (self.wake)();
         }
+    }
+
+    /// Wakes the main loop (when a poll stopped early with work left).
+    pub fn wake(&self) {
+        (self.wake)();
     }
 
     pub fn is_idle(&self) -> bool {
@@ -216,7 +250,17 @@ impl Jobs {
     }
 }
 
+impl Drop for Jobs {
+    /// Nothing outlives the editor: quitting kills every job's process tree.
+    fn drop(&mut self) {
+        for (_, pid) in self.running.values() {
+            kill_tree(*pid);
+        }
+    }
+}
+
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)] // Jobs has Drop: no struct update syntax
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
@@ -252,7 +296,7 @@ mod tests {
         let text: String = msgs
             .iter()
             .filter_map(|m| {
-                if let JobMsg::Out(_, s) = m {
+                if let JobMsg::Out(_, s, _) = m {
                     Some(s.trim_end())
                 } else {
                     None
@@ -267,10 +311,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stdin_is_fed_and_cap_queues() {
-        let mut j = Jobs {
-            max: 1,
-            ..Default::default()
-        };
+        let mut j = Jobs::default();
+        j.max = 1;
         j.spawn(Spec {
             command: "tr a-z A-Z".into(),
             cwd: None,
@@ -285,7 +327,7 @@ mod tests {
         let mut outs = Vec::new();
         let end = Instant::now() + Duration::from_secs(10);
         while outs.len() < 2 && Instant::now() < end {
-            if let Some(JobMsg::Out(_, s)) = j.try_recv() {
+            if let Some(JobMsg::Out(_, s, _)) = j.try_recv() {
                 outs.push(s);
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -310,6 +352,54 @@ mod tests {
         let msgs = drain(&mut j);
         assert!(
             matches!(msgs.last(), Some(JobMsg::Done(i, Ok(-1))) if *i == id),
+            "{msgs:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_is_instant_and_takes_the_whole_tree() {
+        let mut j = Jobs::default();
+        // the shell's child keeps the pipes open; silent, so the waiter is
+        // already blocked in wait()
+        let id = j.spawn(Spec {
+            command: "sleep 30 >/dev/null 2>&1; echo late".into(),
+            cwd: None,
+            stdin: None,
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let t = Instant::now();
+        j.kill(id);
+        assert!(
+            t.elapsed() < Duration::from_millis(200),
+            "kill must not wait on the job"
+        );
+        let msgs = drain(&mut j);
+        assert!(
+            t.elapsed() < Duration::from_secs(3),
+            "the tree died: {msgs:?}"
+        );
+        assert!(!msgs
+            .iter()
+            .any(|m| matches!(m, JobMsg::Out(_, s, _) if s.contains("late"))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_is_tagged() {
+        let mut j = Jobs::default();
+        j.spawn(Spec {
+            command: "echo out; echo err >&2".into(),
+            cwd: None,
+            stdin: None,
+        });
+        let msgs = drain(&mut j);
+        assert!(
+            msgs.contains(&JobMsg::Out(1, "out\n".into(), false)),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.contains(&JobMsg::Out(1, "err\n".into(), true)),
             "{msgs:?}"
         );
     }

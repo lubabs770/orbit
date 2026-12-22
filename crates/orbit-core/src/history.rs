@@ -214,7 +214,11 @@ impl History {
     /// plain chain ending at the current revision (nothing else happened
     /// in between). Used for a streamed command: many chunks, one undo.
     pub fn squash_last(&mut self, n: usize) -> bool {
-        self.flush();
+        // an open group (insert mode) holds someone else's changes: the
+        // newest revisions may not be what the caller counted
+        if self.depth > 0 || self.pending.is_some() {
+            return false;
+        }
         let len = self.revisions.len();
         if n < 2 || n >= len || self.current != len - 1 {
             return n == 1 && self.current == len - 1;
