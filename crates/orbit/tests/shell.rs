@@ -322,7 +322,8 @@ fn rerun_after_editing_the_line_start_still_replaces() {
 fn a_flood_is_capped_and_the_editor_stays_usable() {
     let app = app("yes");
     feed(&app, "<A-!>");
-    wait(&app);
+    // 8 MiB through a debug build: slow CI runners need longer
+    assert!(app.wait_jobs(Duration::from_secs(30)), "jobs did not finish");
     let t = text(&app);
     assert!(t.len() < 9 << 20, "capped near 8 MiB, got {}", t.len());
     assert!(t.ends_with("[output stopped at 8 MiB]\n"));
