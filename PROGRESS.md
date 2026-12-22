@@ -50,9 +50,22 @@ Guide: docs/user-guide.md. Example plugins: examples/.
    - All four PRs were merged into main by the orchestrator, on Sam's
      word (CI was down; I verified main locally: 204 tests pass, clippy
      clean, macOS only).
-4. **M4 decisions (open):** docs/superpowers/specs/M4-proposal.md,
-   14 decisions (0 to 13) with recommendations; an SMS version in 5 parts
-   at the top. Not built.
+4. **M4 (everything is a buffer): built, 3 stacked PRs, waiting for you.**
+   Decided 2026-12-22 by your SMS ("GO, all as recommended"); decision
+   log in docs/superpowers/specs/M4-proposal.md. Merge in order, each
+   one retargeted to main after the one before:
+   - **#5 M4a, process buffers + REPLs:** https://github.com/lubabs770/orbit/pull/5.
+     `:term python3`, `<space>e` sends the line or selection to the file's REPL.
+   - **#6 M4b, editable listings:** https://github.com/lubabs770/orbit/pull/6.
+     `-` or `orbit .` gives a folder as text (rename, delete to the trash,
+     create; `:w` applies), plus `:branches`.
+   - **M4c, runbooks + folding:** PR to come after its review. `<space>r`
+     in a markdown block puts the output in a block below, folded when
+     long. `session` blocks share a shell.
+
+   An opus review per part, every finding fixed. CI is down (billing), so
+   this was verified locally on macOS only: full `cargo test --workspace`
+   plus clippy. Linux and Windows were not run.
 5. **Release.** Tag `v0.1.0` when happy; the workflow makes a *draft*
    release with Linux, macOS and Windows archives. Packaging steps
    (Homebrew tap, AUR, winget) are drafted in packaging/README.md; the tap
@@ -108,15 +121,19 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - packaging/: packaging guide + Homebrew formula template (unpublished)
 
 ## Doing
-- Nothing. All batches done; waiting for Sam.
+- M4c: opus review running, then its PR (base m4b). Not merged; Sam merges.
 
 ## Next (follow-ups, none blocking)
+- M4 gaps: a pty line over ~1 KB to a program in canonical mode is cut short; runbook sessions and process buffers are Unix-only (Windows uses pipes, no pty); `env` adapter needs a setenv API
 - SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
 - File picker: stream the walk from a thread instead of a 400 ms cap
 - Remaining ~150 Helix themes; dynamic grammars; buffer tab line rendering
 - Packaging (Homebrew/AUR/winget) after Sam tags a release
 
 ## Decisions taken for Sam (open items, sensible defaults)
+- M4 pty: libc openpty instead of portable-pty (portable-pty adds 9 crates); Windows gets pipes.
+- M4 trash: never deletes for good (macOS uses NSFileManager, so no Finder prompt); if the trash refuses, nothing is deleted. Decision 9 said to fall back to deleting; the review showed that fallback fired on any error, so it was dropped.
+- M4 process buffers keep no undo history (output is not your edit).
 - Default theme: `pick-a-theme`, deliberately ugly (Sam, 2026-12-21).
 - M1 grammars statically linked (rust, lua, python, markdown, toml, json); dynamic runtime/grammars is a follow-up.
 - 36 Helix themes shipped; the remaining ~150 are a follow-up.
