@@ -111,6 +111,14 @@ fn main_loop(app: &App) -> Result<(), String> {
         }));
     }
     {
+        let git_tx = std::sync::Mutex::new(tx.clone());
+        app.git.borrow_mut().set_wake(Arc::new(move || {
+            if let Ok(t) = git_tx.lock() {
+                let _ = t.send(AppEvent::Socket);
+            }
+        }));
+    }
+    {
         let lsp_tx = std::sync::Mutex::new(tx.clone());
         app.lsp.borrow_mut().set_wake(Arc::new(move || {
             if let Ok(t) = lsp_tx.lock() {
@@ -252,7 +260,12 @@ fn main_loop(app: &App) -> Result<(), String> {
                     }
                 }
                 AppEvent::Input(Event::Paste(s)) => app.paste(&s),
-                AppEvent::Input(_) => {} // resize, focus: just redraw
+                AppEvent::Input(Event::FocusGained) => {
+                    // files may have changed in git meanwhile
+                    app.git.borrow_mut().refresh_all();
+                    app.poll();
+                }
+                AppEvent::Input(_) => {} // resize, focus lost: just redraw
                 AppEvent::Socket => {
                     app.poll();
                 }

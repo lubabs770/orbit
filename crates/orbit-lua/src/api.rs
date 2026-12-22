@@ -517,6 +517,7 @@ fn set_option(e: &mut Editor, name: &str, v: Value) -> mlua::Result<()> {
         "format_on_save" => o.format_on_save = as_bool(&v)?,
         "completion_auto" => o.completion_auto = as_bool(&v)?,
         "auto_pairs" => o.auto_pairs = as_bool(&v)?,
+        "git_blame_inline" => o.git_blame_inline = as_bool(&v)?,
         other => return Err(err(format!("unknown option {other:?}"))),
     }
     Ok(())
@@ -556,6 +557,7 @@ fn get_option(lua: &Lua, e: &Editor, name: &str) -> mlua::Result<Value> {
         "format_on_save" => Value::Boolean(o.format_on_save),
         "completion_auto" => Value::Boolean(o.completion_auto),
         "auto_pairs" => Value::Boolean(o.auto_pairs),
+        "git_blame_inline" => Value::Boolean(o.git_blame_inline),
         other => return Err(err(format!("unknown option {other:?}"))),
     })
 }

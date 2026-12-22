@@ -59,6 +59,9 @@ local normal = {
   ["<space>s"] = "lsp.symbols", ["<space>d"] = "diagnostics.picker",
   ["<space>D"] = "diagnostics.workspace", ["<space>k"] = "diagnostics.show",
   ["<space>="] = "lsp.format",
+  -- M3b: git
+  ["]g"] = "git.next_hunk", ["[g"] = "git.prev_hunk",
+  ["<space>gb"] = "git.blame_line", ["<space>gr"] = "git.reset_hunk",
 }
 
 for keys, cmd in pairs(normal) do
@@ -73,6 +76,7 @@ group("normal", "g", "goto")
 group("normal", "<C-w>", "window")
 group("normal", "]", "next")
 group("normal", "[", "previous")
+group("normal", "<space>g", "git")
 
 local insert = {
   ["<esc>"] = "mode.normal", ["<ret>"] = "insert.newline",

@@ -36,6 +36,7 @@ pub struct App {
     pub host: Rc<RefCell<Host>>,
     pub shell: Rc<RefCell<crate::shell::Shell>>,
     pub lsp: Rc<RefCell<crate::lsp::Lsp>>,
+    pub git: Rc<RefCell<crate::git::Git>>,
 }
 
 const HOST_COMMANDS: &[(&str, &str)] = &[
@@ -99,6 +100,7 @@ impl App {
             .iter()
             .chain(crate::shell::COMMANDS)
             .chain(crate::lsp::COMMANDS)
+            .chain(crate::git::COMMANDS)
         {
             ed.commands
                 .define(name, desc, Handler::Host(name.to_string()));
@@ -117,10 +119,13 @@ impl App {
         }));
         let shell = Rc::new(RefCell::new(crate::shell::Shell::default()));
         let lsp = Rc::new(RefCell::new(crate::lsp::Lsp::default()));
+        let git = Rc::new(RefCell::new(crate::git::Git::default()));
+        crate::git::lua_api(&rt).map_err(|e| e.to_string())?;
         {
-            let (host, shell, lsp) = (host.clone(), shell.clone(), lsp.clone());
+            let (host, shell, lsp, git) = (host.clone(), shell.clone(), lsp.clone(), git.clone());
             rt.set_host(Rc::new(move |rt, name, args| {
                 crate::shell::run(rt, &shell, name, args)
+                    .or_else(|| crate::git::run(rt, &git, name))
                     .or_else(|| crate::lsp::run(rt, &lsp, &host, &shell, name, args))
                     .unwrap_or_else(|| run_host(rt, &host, name, args))
             }));
@@ -139,6 +144,7 @@ impl App {
             host,
             shell,
             lsp,
+            git,
         };
         let theme = app.rt.editor.borrow().options.theme.clone();
         if let Err(e) = app.set_theme(&theme) {
@@ -276,7 +282,9 @@ impl App {
     pub fn poll(&self) -> bool {
         let a = self.poll_jobs();
         let b = self.poll_lsp();
-        a || b
+        self.git.borrow_mut().sync(&self.rt);
+        let c = self.git.borrow_mut().poll(&self.rt);
+        a || b || c
     }
 
     /// Syncs documents to language servers and handles their messages.

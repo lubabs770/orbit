@@ -60,6 +60,10 @@ pub struct Buffer {
     pub diagnostics: Vec<crate::diagnostics::Diagnostic>,
     /// Bumped on every change to `text` (language servers track it).
     pub version: u64,
+    /// Changes against the git index.
+    pub git_hunks: Vec<crate::diagnostics::Hunk>,
+    /// Blame per line ("author, date · summary"), when git_blame_inline.
+    pub blame: Vec<String>,
 }
 
 /// Ranges that follow the text as it changes, like selections do. Text
@@ -315,6 +319,8 @@ pub struct Options {
     pub completion_auto: bool,
     /// Typing an opener inserts its closer (see `pairs`).
     pub auto_pairs: bool,
+    /// Blame for the cursor line, after its text.
+    pub git_blame_inline: bool,
 }
 
 pub const DIAGNOSTICS_MODES: [&str; 3] = ["sign", "default", "inline"];
@@ -344,6 +350,7 @@ impl Default for Options {
             format_on_save: true,
             completion_auto: true,
             auto_pairs: true,
+            git_blame_inline: false,
         }
     }
 }
@@ -452,6 +459,8 @@ impl Editor {
                 marks: Marks::default(),
                 cwd: None,
                 diagnostics: Vec::new(),
+                git_hunks: Vec::new(),
+                blame: Vec::new(),
                 version: 0,
             },
         );
@@ -1016,6 +1025,7 @@ impl Editor {
             "jobs" => "shell.jobs",
             "health" | "checkhealth" => "health",
             "format" | "fmt" => "lsp.format",
+            "blame" => "git.blame",
             "lsp-restart" => "lsp.restart",
             "rename" => return Ok(whole_rest("lsp.rename")),
             "pipe" => return Ok(whole_rest("shell.pipe")),

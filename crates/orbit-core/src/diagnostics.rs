@@ -184,3 +184,92 @@ mod tests {
         assert_eq!(b.diagnostic_ranges().len(), 1, "only lsp's were replaced");
     }
 }
+
+/// A git change against the index, anchored to a mark so it follows edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HunkKind {
+    Added,
+    Changed,
+    /// Lines deleted just before the mark's line.
+    Removed,
+}
+
+impl HunkKind {
+    pub fn scope(self) -> &'static str {
+        match self {
+            HunkKind::Added => "diff.plus",
+            HunkKind::Changed => "diff.delta",
+            HunkKind::Removed => "diff.minus",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            HunkKind::Added => "added",
+            HunkKind::Changed => "changed",
+            HunkKind::Removed => "removed",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Hunk {
+    pub mark: u64,
+    pub kind: HunkKind,
+    /// The index's text for these lines (what a reset puts back).
+    pub old: String,
+}
+
+impl Buffer {
+    /// Replaces the git hunks. Each is (first line, line count, kind, old
+    /// text), lines 0-based in the current text; Removed has count 0.
+    pub fn set_hunks(&mut self, hunks: Vec<(usize, usize, HunkKind, String)>) {
+        for h in self.git_hunks.drain(..) {
+            self.marks.remove(h.mark);
+        }
+        let n = self.text.len_lines();
+        for (first, count, kind, old) in hunks {
+            let first = first.min(n.saturating_sub(1));
+            let a = self.text.line_to_char(first);
+            let z = self.text.line_to_char((first + count).min(n));
+            let mark = self.marks.add(a, z);
+            self.git_hunks.push(Hunk { mark, kind, old });
+        }
+    }
+
+    /// (first line, last line, hunk) for each hunk, in order.
+    pub fn hunk_lines(&self) -> Vec<(usize, usize, &Hunk)> {
+        let mut v: Vec<_> = self
+            .git_hunks
+            .iter()
+            .filter_map(|h| {
+                let (a, z) = self.marks.get(h.mark)?;
+                let first = self.text.char_to_line(a.min(self.text.len_chars()));
+                let last = if z > a {
+                    self.text.char_to_line((z - 1).min(self.text.len_chars()))
+                } else {
+                    first
+                };
+                Some((first, last, h))
+            })
+            .collect();
+        v.sort_by_key(|(f, _, _)| *f);
+        v
+    }
+}
+
+#[cfg(test)]
+mod hunk_tests {
+    use super::*;
+    use crate::testing::editor;
+
+    #[test]
+    fn hunks_follow_edits() {
+        let mut ed = editor("#[a|]#\nb\nc\n");
+        ed.buffer_mut()
+            .set_hunks(vec![(1, 1, HunkKind::Changed, "B\n".into())]);
+        assert_eq!(ed.buffer().hunk_lines()[0].0, 1);
+        ed.insert_text("x\n");
+        let h = ed.buffer().hunk_lines();
+        assert_eq!((h[0].0, h[0].1), (2, 2));
+    }
+}
