@@ -1051,6 +1051,7 @@ impl Editor {
             "term" | "proc" | "process" => return Ok(whole_rest("process.open")),
             "process-kill" => "process.kill",
             "repl-attach" => return Ok(whole_rest("repl.attach")),
+            "branches" => "git.branches",
             "jobs" => "shell.jobs",
             "health" | "checkhealth" => "health",
             "format" | "fmt" => "lsp.format",

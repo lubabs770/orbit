@@ -38,6 +38,7 @@ pub struct App {
     pub lsp: Rc<RefCell<crate::lsp::Lsp>>,
     pub git: Rc<RefCell<crate::git::Git>>,
     pub procs: Rc<RefCell<crate::process::Procs>>,
+    pub adapters: Rc<RefCell<crate::adapter::Adapters>>,
 }
 
 const HOST_COMMANDS: &[(&str, &str)] = &[
@@ -103,6 +104,7 @@ impl App {
             .chain(crate::lsp::COMMANDS)
             .chain(crate::git::COMMANDS)
             .chain(crate::process::COMMANDS)
+            .chain(crate::adapter::COMMANDS)
         {
             ed.commands
                 .define(name, desc, Handler::Host(name.to_string()));
@@ -125,11 +127,14 @@ impl App {
         let procs = Rc::new(RefCell::new(crate::process::Procs::default()));
         crate::git::lua_api(&rt).map_err(|e| e.to_string())?;
         crate::process::lua_api(&rt, &procs).map_err(|e| e.to_string())?;
+        let adapters = Rc::new(RefCell::new(crate::adapter::Adapters::default()));
+        crate::adapter::lua_api(&rt, &adapters).map_err(|e| e.to_string())?;
         {
             let (host, shell, lsp, git) = (host.clone(), shell.clone(), lsp.clone(), git.clone());
-            let procs = procs.clone();
+            let (procs, adapters) = (procs.clone(), adapters.clone());
             rt.set_host(Rc::new(move |rt, name, args| {
                 crate::shell::run(rt, &shell, name, args)
+                    .or_else(|| crate::adapter::run(rt, &adapters, name, args))
                     .or_else(|| crate::process::run(rt, &procs, name, args))
                     .or_else(|| crate::git::run(rt, &git, name))
                     .or_else(|| crate::lsp::run(rt, &lsp, &host, &shell, name, args))
@@ -152,6 +157,7 @@ impl App {
             lsp,
             git,
             procs,
+            adapters,
         };
         let theme = app.rt.editor.borrow().options.theme.clone();
         if let Err(e) = app.set_theme(&theme) {
@@ -171,6 +177,14 @@ impl App {
 
     pub fn open_files(&self, files: &[PathBuf]) {
         for f in files {
+            if f.is_dir() {
+                let r =
+                    crate::adapter::open_path(&self.rt, &self.adapters, &f.display().to_string());
+                if let Err(e) = r {
+                    self.rt.editor.borrow_mut().error(e);
+                }
+                continue;
+            }
             let r = self.rt.editor.borrow_mut().open(f);
             if let Err(e) = r {
                 self.rt
@@ -192,6 +206,9 @@ impl App {
         }
         let proc_cmd =
             crate::process::key_command(&self.procs.borrow(), &self.rt.editor.borrow(), &key);
+        if crate::adapter::key(&self.rt, &self.adapters, &key) {
+            return;
+        }
         if let Some(cmd) = proc_cmd {
             crate::lsp::close_completion(&self.rt, &self.lsp);
             if let Err(e) = self.rt.dispatch(cmd, &vec![], None) {

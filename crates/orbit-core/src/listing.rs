@@ -3,11 +3,12 @@
 //! the text, `changes` says which item each line now is.
 //!
 //! A line belongs to the mark that starts exactly at the line's start; of
-//! several, a non-empty one wins, then the later one. So retyping a whole
-//! line keeps its item, a deleted line's mark (collapsed onto the next
-//! line) loses to that line's own, a line joined into the one above loses
-//! its item, and a line with no mark is new. A pasted copy of a line is new
-//! too.
+//! several, a non-empty one wins, then the later one. Failing that, to a
+//! mark that starts further along it (text typed before a name pushes the
+//! mark along). So retyping a whole line keeps its item, a deleted line's
+//! mark (collapsed onto the next line) loses to that line's own, a line
+//! joined onto the one above loses its item, and a line with no mark is
+//! new. A pasted copy of a line is new too.
 
 use crate::editor::Buffer;
 
@@ -54,13 +55,15 @@ pub fn mark_lines(buf: &mut Buffer, items: Vec<(String, String)>) -> Vec<Line> {
 pub fn changes(buf: &Buffer, lines: &[Line]) -> Changes {
     let t = &buf.text;
     let mut owner: Vec<Option<usize>> = vec![None; t.len_lines()];
+    let mut mid_line = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         let Some((s, e)) = buf.marks.get(l.mark) else {
             continue;
         };
         let line = t.char_to_line(s);
         if t.line_to_char(line) != s {
-            continue; // joined into another line
+            mid_line.push((i, line));
+            continue;
         }
         owner[line] = match owner[line] {
             Some(j) => {
@@ -73,6 +76,12 @@ pub fn changes(buf: &Buffer, lines: &[Line]) -> Changes {
             }
             None => Some(i),
         };
+    }
+    // text typed at the start of a name pushes its mark along the line:
+    // still that line's item, unless the line has one at its start (then
+    // this line was joined onto it)
+    for (i, line) in mid_line {
+        owner[line].get_or_insert(i);
     }
     let mut ch = Changes::default();
     let mut kept = vec![false; lines.len()];

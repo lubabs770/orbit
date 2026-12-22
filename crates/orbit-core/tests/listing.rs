@@ -74,6 +74,13 @@ fn join_and_empty_lines() {
 }
 
 #[test]
+fn typing_at_the_start_of_a_name_is_a_rename() {
+    assert_eq!(run("jghisub/<esc>"), ch(&[("beta", "sub/beta")], &[], &[]));
+    assert_eq!(run("ghrA"), ch(&[("alpha", "Alpha")], &[], &[]));
+    assert_eq!(run("Ix<esc>"), ch(&[("alpha", "xalpha")], &[], &[]));
+}
+
+#[test]
 fn delete_one_rename_the_next() {
     assert_eq!(run("xdAX<esc>"), ch(&[("beta", "betaX")], &["alpha"], &[]));
 }
