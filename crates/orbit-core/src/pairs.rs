@@ -35,7 +35,7 @@ fn table(ed: &Editor) -> Vec<(char, char)> {
         .or_else(|| ed.pairs.get(""))
         .map_or(DEFAULT, String::as_str);
     let c: Vec<char> = s.chars().collect();
-    c.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    c.as_chunks::<2>().0.iter().map(|[o, k]| (*o, *k)).collect()
 }
 
 enum Act {
