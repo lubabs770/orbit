@@ -187,3 +187,56 @@ fn a_custom_adapter_from_lua() {
     );
     assert_eq!(text(&a), "uno\ntwo\nthree\n");
 }
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Tess")
+        .env("GIT_AUTHOR_EMAIL", "tess@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Tess")
+        .env("GIT_COMMITTER_EMAIL", "tess@example.invalid")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn git_branches_rename_delete_create_switch() {
+    let (a, d) = (app(), temp());
+    std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+    git(&d, &["init", "-q", "-b", "main"]);
+    git(&d, &["add", "."]);
+    git(&d, &["commit", "-q", "-m", "one"]);
+    git(&d, &["branch", "feature"]);
+    git(&d, &["branch", "old"]);
+    open_dir(&a, &d);
+    feed(&a, ":branches<ret>");
+    assert_eq!(text(&a), "feature\nmain\nold\n", "{}", msg(&a));
+    assert!(a.rt.editor.borrow().buffer().name().contains("(on main)"));
+    // rename feature, delete old, add fresh
+    feed(&a, "A-x<esc>jjxdgeofresh<esc>:w<ret>y<ret>");
+    let branches = git(&d, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(branches, "feature-x\nfresh\nmain\n", "{}", msg(&a));
+    assert_eq!(text(&a), "feature-x\nfresh\nmain\n");
+    feed(&a, "gg<ret>");
+    assert_eq!(git(&d, &["branch", "--show-current"]), "feature-x\n");
+}
+
+#[test]
+fn the_git_tags_example_works() {
+    let (a, d) = (app(), temp());
+    std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+    git(&d, &["init", "-q", "-b", "main"]);
+    git(&d, &["add", "."]);
+    git(&d, &["commit", "-q", "-m", "one"]);
+    git(&d, &["tag", "v1"]);
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/git-tags.lua");
+    a.rt.exec_file(&example).unwrap();
+    open_dir(&a, &d);
+    feed(&a, ":git.tags<ret>");
+    assert_eq!(text(&a), "v1\n", "{}", msg(&a));
+    feed(&a, "A.0<esc>ov2<esc>:w<ret>");
+    assert_eq!(git(&d, &["tag", "--list"]), "v1.0\nv2\n", "{}", msg(&a));
+}

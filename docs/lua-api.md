@@ -154,3 +154,32 @@ orbit.repl.py = "python3"             -- the REPL <space>e starts for .py files
 Commands: `process.open`, `process.send_input`, `process.history_prev`,
 `process.history_next`, `process.interrupt`, `process.eof`, `process.kill`,
 `repl.send`, `repl.attach`.
+
+## Editable listings (adapters)
+```lua
+orbit.adapter.define("words", {
+  list = function(ctx)                -- ctx.arg; set ctx.title, ctx.cwd if you like
+    return { "one", { id = "2", text = "two" } }   -- one line each
+  end,
+  apply = function(ctx, ch)           -- on :w; error() or return a string to fail
+    -- ch.renamed = { {id=, text=} }, ch.deleted = { id }, ch.added = { text }
+  end,
+  keys = { ["<ret>"] = function(ctx) orbit.message(ctx.item.id) end },  -- normal mode
+})
+orbit.adapter.open("words", "arg", "2")   -- adapter, arg, item id to put the cursor on
+orbit.adapter.current()                    -- {adapter=, arg=, buffer=} or nil
+orbit.adapters                             -- every defined adapter, by name
+```
+`:w` lists again after `apply`, so the buffer shows what is really there.
+It asks first when something would be deleted.
+
+Helpers adapters use:
+```lua
+orbit.fs.list(dir)          -- { {name=, dir=true|false}, ... }, folders first
+orbit.fs.rename(from, to)   -- makes to's folder; refuses an existing to
+orbit.fs.trash(path)        -- system trash; returns a note if it had to delete instead
+orbit.fs.mkdir(path)  orbit.fs.touch(path)  orbit.fs.is_dir(path)  orbit.fs.exists(path)
+orbit.exec({ "git", "status" }, { cwd = dir })  -- waits: {code=, stdout=, stderr=}
+```
+Commands: `adapter.open`, `adapter.apply`, `adapter.refresh`,
+`adapter.confirm`, `files.parent`, `git.branches`.

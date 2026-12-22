@@ -315,6 +315,43 @@ your shell config:
 [[ -n $INSIDE_ORBIT ]] || source ~/.zsh/plugins/autopair.zsh
 ```
 
+### Editable listings: folders and branches
+
+Some buffers stand for things: a folder's files, a repository's branches.
+You edit them as text, and `:w` makes it so.
+
+**Folders.** `orbit .`, `:e src/`, or `-` from any file (its folder opens
+with the cursor on it) shows the folder's entries, folders first, each
+ending in `/`.
+
+| Do this | And `:w` does |
+| --- | --- |
+| change a name | renames it; `sub/name` moves it into `sub/` (made if missing) |
+| delete the line | moves it to the system trash |
+| add a line | creates an empty file; ending in `/` makes a folder |
+| `<ret>` | (no `:w`) opens the file or folder under the cursor |
+| `-` | (no `:w`) goes up a folder |
+
+`:w` asks first when something would be deleted ("rename 1, delete 2,
+create 0: apply? (y/n)"); `n` keeps your edits. Renaming onto a name that
+exists is refused, never overwritten. Until `:w`, `u` undoes as usual and
+`:q` won't let you quit with edits pending. If there is no trash (a
+network drive), deleting deletes for good and says so.
+
+How lines are matched: each listed line is tracked invisibly, so you can
+edit a name anywhere in it, retype it whole, or delete and add lines
+around it. A line you yank and paste elsewhere is a new file (empty), not
+a move: to move, edit the name.
+
+**Git branches.** `:branches` lists them (the title says which one you're
+on). Rename a line to rename the branch, delete a line to delete it
+(`git branch -d`: only merged branches; use `git branch -D` for others),
+add a line to create one at HEAD; `<ret>` switches to it.
+
+**Your own.** These are Lua adapters (`runtime/lua/dired.lua`,
+`runtime/lua/branches.lua`); `examples/git-tags.lua` is one more. An
+adapter is a `list` function and an `apply` function; see the Lua API.
+
 ## 11. Language servers, formatters, linters
 
 Open a file and Orbit starts its language server, if one is installed:
@@ -462,4 +499,5 @@ unsaved) and `:recover-clear` deletes them.
 | Clipboard does nothing on Linux | install `wl-clipboard` (Wayland) or `xclip` (X11) |
 | `orbit ctl` finds nothing | run it from a shell started inside Orbit, or pass `--socket` |
 | Can't find `runtime/` | set `ORBIT_RUNTIME=/path/to/orbit/runtime` |
+| `:w` in a folder says "already exists" | two lines have the same name, or the new name is taken: nothing was overwritten |
 | A shell in `:term` shows garbled lines | a line-redrawing plugin: skip it when `INSIDE_ORBIT` is set (section 10) |
