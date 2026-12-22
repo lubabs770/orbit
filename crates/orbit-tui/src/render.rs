@@ -138,9 +138,26 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
         let panel = Rect::new(area.x, area.y + edit_h, area.width, h);
         let pst = base.patch(style(th.get("ui.popup")));
         fill(buf, panel, pst);
-        let border = base.patch(style(th.get("ui.popup.border")));
-        for x in panel.x..panel.x + panel.width {
-            put(buf, x, panel.y, "─", border);
+        // a bar like the statusline on top, naming what the keys follow:
+        // the keys typed so far, or the command being completed
+        let bar = base.patch(style(th.get("ui.statusline")));
+        fill(buf, Rect::new(panel.x, panel.y, panel.width, 1), bar);
+        let title = if ed.prompt.is_some() {
+            "tab for the next match".to_string()
+        } else {
+            let keys: Vec<String> = ed.pending_keys.iter().map(|k| k.to_string()).collect();
+            keys.concat()
+        };
+        if !title.is_empty() {
+            let label = bar.patch(style(th.get("ui.statusline.mode")));
+            text(
+                buf,
+                panel.x + 1,
+                panel.y,
+                panel.x + panel.width,
+                &format!(" {title} "),
+                label,
+            );
         }
         let key = pst.patch(style(th.get("ui.help.key")));
         for (i, (k, d)) in items.iter().enumerate() {
@@ -879,9 +896,17 @@ mod tests {
             ("f".to_string(), "files".to_string()),
             ("b".to_string(), "buffers".to_string()),
         ];
-        let r = rows(&render(&ed, 30, 8, Some(items)));
-        // panel: separator line + one row of items, right above the statusline
-        assert_eq!(r[5], "─".repeat(30));
+        let mut ed = ed;
+        ed.pending_keys = orbit_core::Key::parse_seq("<space>").unwrap();
+        let buf = render(&ed, 30, 8, Some(items));
+        let r = rows(&buf);
+        // panel: a bar like the statusline, naming the keys typed, then the
+        // items, right above the statusline
+        assert!(r[5].starts_with("  <space> "), "{:?}", r[5]);
+        assert_eq!(
+            buf.cell((29, 5)).unwrap().style(),
+            buf.cell((29, 7)).unwrap().style()
+        );
         assert!(
             r[6].contains("f  files") && r[6].contains("b  buffers"),
             "{:?}",
