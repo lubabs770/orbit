@@ -186,8 +186,7 @@ mod unix {
         feed(&a, ":term<ret>");
         assert_eq!(a.rt.editor.borrow().views.len(), views + 1);
         wait(&a, "a prompt", |a| screen(a).iter().any(|r| !r.is_empty()));
-        // ends it whatever the shell's vi mode or half-typed line
-        feed(&a, "<C-c>exit<ret>");
+        feed(&a, "exit<ret>");
         wait(&a, "the window to close", |a| {
             a.rt.editor.borrow().views.len() == views
         });

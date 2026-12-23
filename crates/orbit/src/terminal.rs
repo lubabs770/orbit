@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Duration;
+#[cfg(unix)]
+use std::{thread::JoinHandle, time::Duration};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -37,7 +37,9 @@ pub const COMMANDS: &[(&str, &str)] = &[(
     "open a terminal: terminal.open [command] (default: your shell)",
 )];
 
-/// How long a hung-up program gets before it is killed.
+/// How long a hung-up program gets before it is killed (Windows closes the
+/// console, which ends what runs in it).
+#[cfg(unix)]
 const GRACE: Duration = Duration::from_millis(300);
 
 #[derive(Clone)]
@@ -93,7 +95,8 @@ impl Dimensions for Size {
 struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
     tx: EventLoopSender,
-    /// Finishes with the PTY in hand; dropping that hangs up.
+    /// Finishes once the PTY is dropped, which hangs up and waits.
+    #[cfg(unix)]
     pty: JoinHandle<()>,
     #[cfg(unix)]
     pid: u32,
@@ -266,13 +269,16 @@ impl Terminals {
         b.live = true;
         b.cwd = Some(cwd);
         let tx = event_loop.channel();
-        let pty = std::thread::spawn(move || drop(event_loop.spawn().join()));
+        let closer = std::thread::spawn(move || drop(event_loop.spawn().join()));
+        #[cfg(not(unix))]
+        drop(closer); // it runs on by itself
         self.map.insert(
             buf,
             Terminal {
                 term,
                 tx,
-                pty,
+                #[cfg(unix)]
+                pty: closer,
                 #[cfg(unix)]
                 pid,
                 size,
