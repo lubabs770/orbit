@@ -75,6 +75,21 @@ pub struct Buffer {
     pub folds: Vec<crate::fold::Fold>,
     /// A suggestion drawn dimmed at the cursor, never part of the text.
     pub ghost: Option<Ghost>,
+    /// A running terminal's screen, drawn instead of `text`.
+    pub screen: Option<Screen>,
+    /// Colours of a terminal's text: (from, to) in chars, sorted.
+    pub colors: Vec<(usize, usize, crate::theme::Style)>,
+}
+
+/// What a terminal shows right now (see `terminal.rs` in the app).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Screen {
+    /// Rows of cells; the second cell of a wide character is empty.
+    pub rows: Vec<Vec<(String, crate::theme::Style)>>,
+    /// Column and row, unless hidden or scrolled away.
+    pub cursor: Option<(usize, usize)>,
+    /// The first row's line in the whole transcript.
+    pub top: usize,
 }
 
 /// Ranges that follow the text as it changes, like selections do. Text
@@ -145,7 +160,12 @@ impl Buffer {
     /// Unsaved text that `:q` and closing should protect (a process
     /// transcript never counts).
     pub fn unsaved(&self) -> bool {
-        self.modified && !matches!(self.kind.as_deref(), Some("process" | "agent" | "binary"))
+        self.modified && self.kind.as_deref() != Some("binary") && !self.transcript()
+    }
+
+    /// Text a program wrote: no undo history, never "unsaved".
+    pub fn transcript(&self) -> bool {
+        matches!(self.kind.as_deref(), Some("process" | "agent" | "terminal"))
     }
 }
 
@@ -263,6 +283,7 @@ const EX_WORDS: &[&str] = &[
     "bprev",
     "cd",
     "term",
+    "proc",
     "process-kill",
     "repl-attach",
     "branches",
@@ -416,6 +437,9 @@ pub struct Options {
     pub panel_max_height: u16,
     /// Where command output and process buffers open: "below" or "right".
     pub output_split: String,
+    /// The key that leaves a terminal for normal mode; every other key
+    /// goes to the program.
+    pub terminal_escape: String,
     /// Folder names that aren't real paths are looked up with zoxide.
     pub zoxide: bool,
     pub line_numbers: LineNumbers,
@@ -461,6 +485,7 @@ impl Default for Options {
             which_key_delay_ms: 400,
             panel_max_height: 12,
             output_split: "below".into(),
+            terminal_escape: "<C-\\>".into(),
             zoxide: true,
             line_numbers: LineNumbers::Absolute,
             soft_wrap: false,
@@ -603,6 +628,8 @@ impl Editor {
                 live: false,
                 folds: Vec::new(),
                 ghost: None,
+                screen: None,
+                colors: Vec::new(),
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -746,7 +773,7 @@ impl Editor {
         // a process transcript has no undo: output isn't yours to undo, and
         // history would keep every line a server ever printed
         // process and agent transcripts keep no undo history
-        let record = record && !matches!(buf.kind.as_deref(), Some("process" | "agent"));
+        let record = record && !buf.transcript();
         if changed {
             let spans = txn.changes.edits(&buf.text);
             let inverse = txn.changes.invert(&buf.text);
@@ -801,11 +828,34 @@ impl Editor {
             syn.update(&buf.text, &spans);
         }
         // no window made this edit: undo keeps the cursor where it is
-        if !matches!(buf.kind.as_deref(), Some("process" | "agent")) {
+        if !buf.transcript() {
             buf.history.record(txn.changes, inverse, None, None);
         }
         buf.modified = buf.history.is_modified();
         buf.version += 1;
+        self.events.push(EditorEvent::BufferChanged { buffer });
+    }
+
+    /// Replaces a terminal buffer's text with what the terminal holds now.
+    pub fn set_transcript(
+        &mut self,
+        buffer: BufferId,
+        text: Rope,
+        colors: Vec<(usize, usize, crate::theme::Style)>,
+    ) {
+        let len = text.len_chars();
+        let Some(b) = self.buffers.get_mut(&buffer) else {
+            return;
+        };
+        b.text = text;
+        b.colors = colors;
+        b.folds.clear();
+        b.version += 1;
+        for v in self.views.values_mut().filter(|v| v.buffer == buffer) {
+            v.selection = v
+                .selection
+                .transform(|r| crate::Range::new(r.anchor.min(len), r.head.min(len)));
+        }
         self.events.push(EditorEvent::BufferChanged { buffer });
     }
 
@@ -1322,7 +1372,8 @@ impl Editor {
             "bn" | "bnext" => "buffer.next",
             "bp" | "bprev" => "buffer.prev",
             "cd" => return Ok(whole_rest("shell.cd")),
-            "term" | "proc" | "process" => return Ok(whole_rest("process.open")),
+            "term" | "terminal" => return Ok(whole_rest("terminal.open")),
+            "proc" | "process" => return Ok(whole_rest("process.open")),
             "process-kill" => "process.kill",
             "repl-attach" => return Ok(whole_rest("repl.attach")),
             "branches" => "git.branches",
@@ -1417,8 +1468,13 @@ impl Editor {
         let col =
             crate::movement::display_col(text.slice(..), cursor, self.options.tab_width as usize);
         let h = area.h as usize;
-        let off = (self.options.scrolloff as usize).min(h.saturating_sub(1) / 2);
         let buf = &self.buffers[&v.buffer];
+        // leaving a terminal for normal mode must not move its text
+        let off = if buf.kind.as_deref() == Some("terminal") {
+            0
+        } else {
+            (self.options.scrolloff as usize).min(h.saturating_sub(1) / 2)
+        };
         let v = self.views.get_mut(&view).unwrap();
         if h > 0 {
             // count shown rows, not lines: closed folds take one row

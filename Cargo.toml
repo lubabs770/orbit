@@ -43,6 +43,7 @@ regex = "1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 ignore = "0.4"
+alacritty_terminal = { version = "0.26", default-features = false }
 
 [profile.release]
 lto = "thin"

@@ -410,6 +410,39 @@ fn draw_picker(buf: &mut Buffer, edit: Rect, pk: &PickerView, th: &Theme, base: 
     }
 }
 
+/// A running terminal: its cells as they are, no gutter.
+fn draw_screen(
+    buf: &mut Buffer,
+    r: Rect,
+    ed: &Editor,
+    id: ViewId,
+    s: &orbit_core::editor::Screen,
+    base: Style,
+) {
+    let typing = id == ed.focus && ed.mode == orbit_core::Mode::Insert;
+    let cursor = s.cursor.filter(|_| typing);
+    let th = &ed.theme;
+    let cur_st = style(
+        th.try_get("ui.cursor.primary")
+            .unwrap_or(th.get("ui.cursor").with(theme::modifier::REVERSED)),
+    );
+    for (y, row) in s.rows.iter().take(r.height as usize).enumerate() {
+        for (x, (sym, st)) in row.iter().take(r.width as usize).enumerate() {
+            let mut st = base.patch(style(*st));
+            if cursor == Some((x, y)) {
+                st = st.patch(cur_st);
+            }
+            // a wide character cut by the window's edge
+            let sym = if x + sym.width() > r.width as usize {
+                " "
+            } else {
+                sym
+            };
+            put(buf, r.x + x as u16, r.y + y as u16, sym, st);
+        }
+    }
+}
+
 fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, info: &mut DrawInfo) {
     let Some(v) = ed.views.get(&id) else { return };
     let b = &ed.buffers[&v.buffer];
@@ -417,7 +450,14 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
     let t = b.text.slice(..);
     let total_lines = orbit_core::movement::line_count(t).max(1);
     let opts = &ed.options;
+    if let Some(s) = &b.screen {
+        draw_screen(buf, r, ed, id, s, base);
+        info.views.push((id, r, (s.top, 0)));
+        return;
+    }
     let gutter_w: u16 = match opts.line_numbers {
+        // a terminal's text stays where its screen was
+        _ if b.kind.as_deref() == Some("terminal") => 0,
         // the sign column plus the git column
         LineNumbers::Off => 2,
         _ => total_lines.to_string().len() as u16 + 2,
@@ -523,7 +563,7 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
         let y = r.y + row;
         // gutter
         let line_diag = worst.iter().find(|(l, _)| *l == line).map(|(_, d)| *d);
-        if opts.line_numbers != LineNumbers::Off {
+        if opts.line_numbers != LineNumbers::Off && gutter_w > 0 {
             let n = match opts.line_numbers {
                 LineNumbers::Relative if line != cursor_line => line.abs_diff(cursor_line),
                 _ => line + 1,
@@ -584,6 +624,10 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
         };
         let style_at = |c: usize, byte: usize| -> Style {
             let mut st = base;
+            let next = b.colors.partition_point(|(from, ..)| *from <= c);
+            if let Some((_, _, s)) = b.colors[..next].last().filter(|(_, to, _)| c < *to) {
+                st = st.patch(style(*s));
+            }
             if let Some((_, name)) = spans
                 .iter()
                 .rev()
