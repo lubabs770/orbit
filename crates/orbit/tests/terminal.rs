@@ -2,7 +2,6 @@
 use std::time::Duration;
 
 use orbit::app::{default_runtime_dir, App, AppOptions};
-use orbit_core::theme::Color;
 use orbit_core::{Key, Mode};
 
 fn app() -> App {
@@ -19,13 +18,6 @@ fn feed(app: &App, keys: &str) {
     for k in Key::parse_seq(keys).unwrap() {
         app.handle_key(k);
     }
-}
-
-fn open(app: &App, cmd: &str) {
-    app.rt
-        .dispatch("terminal.open", &vec![cmd.to_string()], None)
-        .unwrap();
-    app.sync_terminals();
 }
 
 fn text(app: &App) -> String {
@@ -50,10 +42,6 @@ fn screen(app: &App) -> Vec<String> {
         .collect()
 }
 
-fn shows(app: &App, want: &str) -> bool {
-    screen(app).iter().any(|r| r.contains(want))
-}
-
 #[test]
 fn a_command_runs_and_leaves_its_output_as_text() {
     let a = app();
@@ -71,6 +59,18 @@ fn a_command_runs_and_leaves_its_output_as_text() {
 mod unix {
     use super::*;
     use orbit::terminal::{Mouse, MouseKind};
+    use orbit_core::theme::Color;
+
+    fn open(app: &App, cmd: &str) {
+        app.rt
+            .dispatch("terminal.open", &vec![cmd.to_string()], None)
+            .unwrap();
+        app.sync_terminals();
+    }
+
+    fn shows(app: &App, want: &str) -> bool {
+        screen(app).iter().any(|r| r.contains(want))
+    }
 
     #[test]
     fn keys_go_to_the_program_until_the_escape_key() {
