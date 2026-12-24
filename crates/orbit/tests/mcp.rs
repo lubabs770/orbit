@@ -192,3 +192,30 @@ fn shell_allowed_unless_restricted() {
     let (_, err) = tool(&closed, "run_command", json!({"name": "edit.undo"}));
     assert!(!err, "other commands still run");
 }
+
+#[test]
+fn no_shell_refuses_every_way_to_run_a_program() {
+    let a = app("");
+    let s = server(&a, true);
+    for name in [
+        "runbook.run",
+        "process.open",
+        "terminal.open",
+        "repl.send",
+        "agent.start",
+    ] {
+        let (msg, err) = tool(&s, "run_command", json!({"name": name, "args": ["true"]}));
+        assert!(err, "{name} ran: {msg}");
+    }
+}
+
+#[test]
+fn a_buffer_id_as_a_string_is_that_buffer_and_junk_is_an_error() {
+    let a = app("one\n");
+    let s = server(&a, false);
+    let id = a.rt.editor.borrow().buffer().id;
+    let (_, err) = tool(&s, "read_buffer", json!({"buffer": id.to_string()}));
+    assert!(!err);
+    let (msg, err) = tool(&s, "read_buffer", json!({"buffer": "three"}));
+    assert!(err && msg.contains("expected a buffer id"), "{msg}");
+}

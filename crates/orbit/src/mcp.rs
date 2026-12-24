@@ -61,6 +61,8 @@ pub fn main(args: &[String]) -> i32 {
                     pinned.replace(Some(endpoint));
                     Ok(v)
                 }
+                // the orbit answered: the call itself failed (a typo, a bad id)
+                Err(e) if known.is_some() && crate::ctl::call(&endpoint, "state.get", Value::Null).is_ok() => Err(e),
                 Err(e) if known.is_some() => Err(format!(
                     "{e} (this agent stays with the orbit it first reached; restart the MCP server to switch)"
                 )),
@@ -177,7 +179,7 @@ impl Server<'_> {
 
     /// The buffer named by `args.buffer`, or the focused one.
     fn buffer(&self, args: &Value) -> Result<u64, String> {
-        if let Some(id) = args["buffer"].as_u64() {
+        if let Some(id) = buffer_id(args)? {
             return Ok(id);
         }
         let s = self.call("state.get", Value::Null)?;
@@ -300,7 +302,7 @@ impl Server<'_> {
             "select" => {
                 let s = self.call("state.get", Value::Null)?;
                 let (buf, view) = focused(&s).ok_or("no focused view")?;
-                let id = args["buffer"].as_u64().unwrap_or(buf);
+                let id = buffer_id(args)?.unwrap_or(buf);
                 if id != buf {
                     return Err("select works on the focused buffer: open_file it first".into());
                 }
@@ -332,10 +334,33 @@ const TOOLS: &[&str] = &[
     "select",
 ];
 
-/// Commands `--no-shell` refuses: they run programs or arbitrary Lua. Not
-/// a sandbox: an agent that can save files can still get code run.
+/// `args.buffer` as an id: a number or a string of digits; anything else
+/// is an error rather than silently meaning the focused buffer.
+fn buffer_id(args: &Value) -> Result<Option<u64>, String> {
+    match &args["buffer"] {
+        Value::Null => Ok(None),
+        v => v
+            .as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            .map(Some)
+            .ok_or_else(|| format!("buffer: expected a buffer id, got {v}")),
+    }
+}
+
+/// Commands `--no-shell` refuses: they run programs, arbitrary Lua, or
+/// start agents. Not a sandbox: an agent that can save files can still
+/// get code run.
 fn is_shell(name: &str) -> bool {
-    name.starts_with("shell.") || name == "run" || name.starts_with("lua.")
+    const PREFIXES: &[&str] = &[
+        "shell.",
+        "lua.",
+        "runbook.",
+        "process.",
+        "terminal.",
+        "repl.",
+        "agent.",
+    ];
+    name == "run" || PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
 /// (buffer, view) of the focused view in a state.get result.
