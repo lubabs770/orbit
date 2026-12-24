@@ -847,10 +847,22 @@ fn search_step(e: &mut Editor, forward: bool) -> R {
             .or(matches.last())
     }
     .unwrap();
-    e.set_selection(Selection::single(
-        t.byte_to_char(m.start()),
-        t.byte_to_char(m.end()),
-    ));
+    let (start, end) = (t.byte_to_char(m.start()), t.byte_to_char(m.end()));
+    if e.mode == Mode::Select {
+        // select mode extends, as movements do: the primary keeps its
+        // anchor and reaches over the match
+        let mut ranges = e.selection().ranges().to_vec();
+        let i = e.selection().primary_index();
+        let anchor = ranges[i].anchor;
+        ranges[i] = if end > anchor {
+            Range::new(anchor.min(start), end)
+        } else {
+            Range::new(anchor, start)
+        };
+        e.set_selection(Selection::new(ranges, i));
+    } else {
+        e.set_selection(Selection::single(start, end));
+    }
     Ok(())
 }
 

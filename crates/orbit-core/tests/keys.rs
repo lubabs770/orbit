@@ -709,3 +709,16 @@ fn soft_wrap_scrolls_by_rows_so_the_cursor_shows() {
     ed.ensure_cursor_visible(view, area);
     assert_eq!(ed.views[&view].scroll.0, 0);
 }
+
+#[test]
+fn search_in_select_mode_extends_the_selection() {
+    let mut ed = editor("#[x|]# dog cat dog\n");
+    feed(&mut ed, "v/dog<ret>");
+    assert_eq!(state(&ed), "#[x dog|]# cat dog\n");
+    feed(&mut ed, "n");
+    assert_eq!(state(&ed), "#[x dog cat dog|]#\n");
+    // normal mode still jumps
+    let mut ed = editor("#[c|]#at dog cat\n");
+    feed(&mut ed, "/dog<ret>");
+    assert_eq!(state(&ed), "cat #[dog|]# cat\n");
+}
