@@ -342,9 +342,13 @@ fn details_sit_beside_the_names_and_paren_toggles_them() {
             .map(|x| buf[(x, 1)].symbol().to_string())
             .collect::<String>()
     };
-    let wide = row(100);
-    let (perm, name) = (wide.find("rw"), wide.find("a.txt"));
-    assert!(perm.is_some() && perm < name, "{wide}");
+    // Windows has no Unix permissions: that column is blank there
+    #[cfg(unix)]
+    {
+        let wide = row(100);
+        let (perm, name) = (wide.find("rw"), wide.find("a.txt"));
+        assert!(perm.is_some() && perm < name, "{wide}");
+    }
     // a narrow window drops columns from the left before squeezing names
     let narrow = row(36);
     assert!(
