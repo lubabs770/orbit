@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="128" alt="Orbit's icon: a glass Klein bottle">
+
 # Orbit
 
 A modal terminal text editor where the shell and the buffer merge. Helix-style

@@ -9,7 +9,7 @@ root = site.parent
 dist = site / "dist"
 shutil.rmtree(dist, ignore_errors=True)
 dist.mkdir()
-for f in ["index.html", "style.css", "_redirects", "demo.mp4", "demo.png", "demo.vtt"]:
+for f in ["index.html", "style.css", "_redirects", "icon.png", "demo.mp4", "demo.png", "demo.vtt"]:
     shutil.copy(site / f, dist / f)
 for f in ["install.sh", "install.ps1"]:
     shutil.copy(root / f, dist / f)
