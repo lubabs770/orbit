@@ -591,14 +591,27 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             )
         })
         .collect();
+    // Helix theme keys, most specific first: per mode, then primary
+    let first = |keys: &[String]| keys.iter().find_map(|k| th.styles.get(k.as_str()).copied());
+    let m = match ed.mode {
+        orbit_core::Mode::Insert => "insert",
+        orbit_core::Mode::Select => "select",
+        _ => "normal",
+    };
     let sel_st = style(th.get("ui.selection"));
-    let cur_st = style(
-        th.try_get("ui.cursor")
-            .unwrap_or(theme::Style::default().with(theme::modifier::REVERSED)),
-    );
+    let prim_sel_st =
+        style(first(&["ui.selection.primary".into()]).unwrap_or(th.get("ui.selection")));
+    let cur_style = first(&[format!("ui.cursor.{m}"), "ui.cursor".into()]);
+    let cur_st =
+        style(cur_style.unwrap_or(theme::Style::default().with(theme::modifier::REVERSED)));
     let prim_st = style(
-        th.try_get("ui.cursor.primary")
-            .unwrap_or(th.get("ui.cursor").with(theme::modifier::REVERSED)),
+        first(&[format!("ui.cursor.primary.{m}"), "ui.cursor.primary".into()]).unwrap_or_else(
+            || {
+                cur_style
+                    .unwrap_or_default()
+                    .with(theme::modifier::REVERSED)
+            },
+        ),
     );
     // the gutter is its own strip (`ui.gutter`), numbers and marks on it
     let gut = base.patch(style(th.get("ui.gutter")));
@@ -733,7 +746,7 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                     return st.patch(cur_st);
                 }
                 if c >= *from && c < *to {
-                    st = st.patch(sel_st);
+                    st = st.patch(if *prim { prim_sel_st } else { sel_st });
                 }
             }
             st
@@ -1178,6 +1191,28 @@ mod tests {
             .collect();
         // only the cursor cell may carry a background (and only via the theme)
         assert!(painted.len() <= 1, "{painted:?}");
+    }
+
+    #[test]
+    fn primary_selection_and_mode_cursor_use_their_own_theme_keys() {
+        let mut ed = editor("#[abc|]#");
+        ed.theme = theme::Theme::from_toml(
+            "t",
+            "\"ui.selection\" = { bg = \"#111111\" }\n\"ui.selection.primary\" = { bg = \"#222222\" }\n\"ui.cursor.normal\" = { bg = \"#333333\" }",
+        )
+        .unwrap();
+        let buf = render(&ed, 20, 3, None);
+        let gutter = (0..20)
+            .find(|x| buf.cell((*x, 0)).unwrap().symbol() == "a")
+            .unwrap();
+        assert_eq!(
+            buf.cell((gutter, 0)).unwrap().bg,
+            Color::Rgb(0x22, 0x22, 0x22)
+        );
+        assert_eq!(
+            buf.cell((gutter + 2, 0)).unwrap().bg,
+            Color::Rgb(0x33, 0x33, 0x33)
+        );
     }
 
     #[test]
