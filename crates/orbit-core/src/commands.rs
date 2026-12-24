@@ -337,10 +337,14 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
         save(e, a, false)?;
         quit(e)
     }),
-    ("file.write_quit_force", "save (even over changes on disk) and quit", |e, a| {
-        save(e, a, true)?;
-        quit(e)
-    }),
+    (
+        "file.write_quit_force",
+        "save (even over changes on disk) and quit",
+        |e, a| {
+            save(e, a, true)?;
+            quit(e)
+        },
+    ),
     ("file.open", "open file", |e, a| {
         let p = a.first().ok_or("usage: :open <path>")?;
         e.open(std::path::Path::new(p))
@@ -671,7 +675,10 @@ fn select_regex(e: &mut Editor, a: &Args) -> R {
         );
         return Ok(());
     };
-    let re = regex::Regex::new(pat).map_err(|err| format!("invalid regex: {err}"))?;
+    let re = regex::RegexBuilder::new(pat)
+        .multi_line(true)
+        .build()
+        .map_err(|err| format!("invalid regex: {err}"))?;
     let t = e.text().clone();
     let mut ranges = Vec::new();
     for r in e.selection().iter() {
@@ -793,14 +800,20 @@ fn search(e: &mut Editor, a: &Args) -> R {
         );
         return Ok(());
     };
-    regex::Regex::new(pat).map_err(|err| format!("invalid regex: {err}"))?;
+    regex::RegexBuilder::new(pat)
+        .multi_line(true)
+        .build()
+        .map_err(|err| format!("invalid regex: {err}"))?;
     e.last_search = Some(pat.clone());
     search_step(e, true)
 }
 
 fn search_step(e: &mut Editor, forward: bool) -> R {
     let pat = e.last_search.clone().ok_or("no search pattern (use /)")?;
-    let re = regex::Regex::new(&pat).map_err(|err| err.to_string())?;
+    let re = regex::RegexBuilder::new(&pat)
+        .multi_line(true)
+        .build()
+        .map_err(|err| err.to_string())?;
     let t = e.text().clone();
     let hay = t.to_string();
     let prim = e.selection().primary();
@@ -1218,6 +1231,9 @@ fn save(e: &mut Editor, a: &Args, force: bool) -> R {
                     "{shown} changed on disk since it was opened (:w! to overwrite it)"
                 ));
             }
+        }
+        if renamed && std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err(format!("{shown} already exists (:w! to overwrite it)"));
         }
         crate::save::check_writable(&path).map_err(|err| format!("{shown}: {err}"))?;
     }

@@ -11,7 +11,10 @@ fn dir(name: &str) -> PathBuf {
 }
 
 fn last_message(ed: &orbit_core::Editor) -> String {
-    ed.messages.last().map(|m| m.text.clone()).unwrap_or_default()
+    ed.messages
+        .last()
+        .map(|m| m.text.clone())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -25,7 +28,11 @@ fn w_refuses_to_overwrite_changes_made_on_disk() {
     std::fs::write(&f, "two\nmore\n").unwrap();
     feed(&mut ed, "AY<esc>:w<ret>");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "two\nmore\n");
-    assert!(last_message(&ed).contains("changed on disk"), "{}", last_message(&ed));
+    assert!(
+        last_message(&ed).contains("changed on disk"),
+        "{}",
+        last_message(&ed)
+    );
     feed(&mut ed, ":w!<ret>");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "twoY\n");
     // our own save doesn't count as someone else's change
@@ -77,7 +84,9 @@ fn the_same_file_by_another_path_is_the_same_buffer() {
     std::fs::write(&f, "one\n").unwrap();
     let mut ed = editor("");
     let a = ed.open(&f).unwrap();
-    let b = ed.open(&d.join("w").join("..").join("w").join("a.txt")).unwrap();
+    let b = ed
+        .open(&d.join("w").join("..").join("w").join("a.txt"))
+        .unwrap();
     assert_eq!(a, b);
 }
 
@@ -89,6 +98,23 @@ fn saving_through_a_dangling_symlink_creates_its_target() {
     let mut ed = editor("");
     ed.open(&d.join("dot.txt")).unwrap();
     feed(&mut ed, "ia<esc>:w<ret>");
-    assert!(std::fs::symlink_metadata(d.join("dot.txt")).unwrap().file_type().is_symlink());
+    assert!(std::fs::symlink_metadata(d.join("dot.txt"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert_eq!(std::fs::read_to_string(d.join("real.txt")).unwrap(), "a");
+}
+
+#[test]
+fn w_to_another_existing_file_asks_for_a_bang() {
+    let d = dir("exists");
+    let (a, b) = (d.join("a.txt"), d.join("b.txt"));
+    std::fs::write(&a, "aaa").unwrap();
+    std::fs::write(&b, "IMPORTANT").unwrap();
+    let mut ed = editor("");
+    ed.open(&a).unwrap();
+    feed(&mut ed, &format!(":w {}<ret>", b.display()));
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "IMPORTANT");
+    feed(&mut ed, &format!(":w! {}<ret>", b.display()));
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "aaa");
 }

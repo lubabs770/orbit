@@ -1426,7 +1426,8 @@ impl App {
                         if is_output_buffer {
                             // output buffers never hold work to lose: :q won't nag
                             b.history.mark_saved();
-                            b.disk_mtime = b.path.as_deref().and_then(orbit_core::save::modified_time);
+                            b.disk_mtime =
+                                b.path.as_deref().and_then(orbit_core::save::modified_time);
                             b.modified = false;
                         }
                     }

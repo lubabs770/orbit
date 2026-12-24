@@ -602,12 +602,34 @@ fn text_after(input: &str, k: &str) -> String {
 
 #[test]
 fn change_at_cursors_one_character_apart() {
-    assert_eq!(text_after("#[f|]#oo\nfoo\n", "%sfoo<ret>cbar<esc>"), "bar\nbar\n");
-    assert_eq!(text_after("#[o|]#ne two\n", "%s\\w+<ret>cXYZ<esc>"), "XYZ XYZ\n");
+    assert_eq!(
+        text_after("#[f|]#oo\nfoo\n", "%sfoo<ret>cbar<esc>"),
+        "bar\nbar\n"
+    );
+    assert_eq!(
+        text_after("#[o|]#ne two\n", "%s\\w+<ret>cXYZ<esc>"),
+        "XYZ XYZ\n"
+    );
 }
 
 #[test]
 fn change_a_line_keeps_its_line_ending() {
-    assert_eq!(text_after("#[o|]#ne\ntwo\nthree\n", "xcNEW<esc>"), "NEW\ntwo\nthree\n");
-    assert_eq!(text_after("#[o|]#ne\r\ntwo\r\n", "xcN<esc>"), "N\r\ntwo\r\n");
+    assert_eq!(
+        text_after("#[o|]#ne\ntwo\nthree\n", "xcNEW<esc>"),
+        "NEW\ntwo\nthree\n"
+    );
+    assert_eq!(
+        text_after("#[o|]#ne\r\ntwo\r\n", "xcN<esc>"),
+        "N\r\ntwo\r\n"
+    );
+}
+
+#[test]
+fn caret_and_dollar_match_at_every_line() {
+    let mut ed = editor("#[f|]#oo1\nfoo2\nfoo3\n");
+    feed(&mut ed, "%s^foo<ret>");
+    assert_eq!(ed.selection().len(), 3);
+    let mut ed = editor("#[a|]# b\nfoo\nbar foo\n");
+    feed(&mut ed, "/^bar<ret>");
+    assert_eq!(state(&ed), "a b\nfoo\n#[bar|]# foo\n");
 }

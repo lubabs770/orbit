@@ -674,7 +674,10 @@ impl Editor {
         if let Some(b) = self.buffers.values().find(|b| {
             b.path.as_deref() == Some(&path)
                 || real.is_some()
-                    && b.path.as_deref().and_then(|p| crate::save::canonical(p).ok()) == real
+                    && b.path
+                        .as_deref()
+                        .and_then(|p| crate::save::canonical(p).ok())
+                        == real
         }) {
             let id = b.id;
             self.show_buffer(id);
