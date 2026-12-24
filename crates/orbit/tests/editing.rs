@@ -173,3 +173,20 @@ fn a_file_named_on_the_command_line_that_isnt_text_is_described() {
     assert_eq!(ed.buffer().kind.as_deref(), Some("binary"));
     assert!(ed.text().to_string().contains("not text"));
 }
+
+#[test]
+fn messages_is_one_buffer_refreshed_each_time() {
+    let a = app("hello\n");
+    a.rt.editor.borrow_mut().info("first note");
+    feed(&a, ":messages<ret>");
+    assert!(text(&a).contains("first note"));
+    let id = a.rt.editor.borrow().buffer().id;
+    feed(&a, ":bp<ret>");
+    a.rt.editor.borrow_mut().info("second note");
+    feed(&a, ":messages<ret>");
+    let ed = a.rt.editor.borrow();
+    assert_eq!(ed.buffer().id, id, "the same buffer");
+    assert_eq!(ed.buffer().title.as_deref(), Some("*messages*"));
+    assert!(ed.buffer().text.to_string().contains("second note"));
+    assert!(!ed.buffer().unsaved(), "nothing for :q to ask about");
+}

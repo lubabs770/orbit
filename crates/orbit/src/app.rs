@@ -866,7 +866,22 @@ fn run_host(
                 .iter()
                 .map(|m| format!("{}\n", m.text))
                 .collect();
-            let id = ed.new_buffer(orbit_core::Rope::from_str(&text), None);
+            // one *messages* buffer, refreshed each time
+            let found = ed
+                .buffers
+                .values()
+                .find(|b| b.title.as_deref() == Some("*messages*"))
+                .map(|b| b.id);
+            let id = found.unwrap_or_else(|| ed.new_buffer(orbit_core::Rope::new(), None));
+            let b = ed.buffers.get_mut(&id).expect("exists");
+            b.text = orbit_core::Rope::from_str(&text);
+            b.title = Some("*messages*".into());
+            // not unsaved work: :q doesn't ask about it
+            b.kind = Some("output".into());
+            b.history = Default::default();
+            b.modified = false;
+            b.folds.clear();
+            b.version += 1;
             ed.show_buffer(id);
             let len = ed.text().len_chars();
             ed.set_selection(Selection::single(
