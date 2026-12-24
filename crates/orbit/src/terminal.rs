@@ -486,9 +486,25 @@ impl Terminals {
 }
 
 impl Drop for Terminals {
+    /// Orbit is quitting: no thread outlives it to finish the job, so ask
+    /// every program to stop, wait out the grace period here, then kill
+    /// what's left (a program that ignores SIGHUP).
     fn drop(&mut self) {
-        for (_, t) in self.map.drain() {
-            t.close();
+        let terms: Vec<Terminal> = self.map.drain().map(|(_, t)| t).collect();
+        for t in &terms {
+            let _ = t.tx.send(Msg::Shutdown);
+        }
+        #[cfg(unix)]
+        {
+            let start = std::time::Instant::now();
+            while start.elapsed() < GRACE && terms.iter().any(|t| !t.pty.is_finished()) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            for t in &terms {
+                if !t.pty.is_finished() {
+                    crate::jobs::kill_tree(t.pid);
+                }
+            }
         }
     }
 }

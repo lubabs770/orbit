@@ -28,6 +28,35 @@ use crate::rpc::{default_endpoint, Server};
 enum AppEvent {
     Input(Event),
     Socket,
+    /// SIGTERM or SIGHUP (the terminal window closed): save and quit.
+    Hangup,
+}
+
+#[cfg(unix)]
+static HANGUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn on_hangup(_: libc::c_int) {
+    HANGUP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Takes SIGTERM and SIGHUP (the terminal window closed) instead of dying
+/// with unsaved text and children left running. A handler, not a blocked
+/// mask: programs Orbit starts get the default action back on exec.
+#[cfg(unix)]
+fn catch_hangup(tx: mpsc::Sender<AppEvent>) {
+    // SAFETY: the handler only stores to an atomic.
+    unsafe {
+        libc::signal(libc::SIGTERM, on_hangup as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGHUP, on_hangup as *const () as libc::sighandler_t);
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(50));
+        if HANGUP.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = tx.send(AppEvent::Hangup);
+            return;
+        }
+    });
 }
 
 /// Puts the terminal back. Safe to call more than once and from a panic.
@@ -134,6 +163,8 @@ fn terminal_mouse(
 
 fn main_loop(app: &App) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<AppEvent>();
+    #[cfg(unix)]
+    catch_hangup(tx.clone());
 
     let endpoint = default_endpoint();
     {
@@ -378,6 +409,16 @@ fn main_loop(app: &App) -> Result<(), String> {
                 AppEvent::Input(_) => {} // resize, focus lost: just redraw
                 AppEvent::Socket => {
                     app.poll();
+                }
+                AppEvent::Hangup => {
+                    // Unsaved text goes where a crash puts it; returning
+                    // runs the usual shutdown (jobs and processes stopped,
+                    // temp files removed, terminal restored).
+                    let _ = crate::recovery::write_recovery(
+                        &app.rt.editor.borrow(),
+                        &crate::recovery::recovery_dir(),
+                    );
+                    return Ok(());
                 }
             }
         }
