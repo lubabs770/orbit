@@ -114,6 +114,14 @@ fn named(name: &str) -> Option<Color> {
     })
 }
 
+/// `theme_background`: `"terminal"`, `#rrggbb` or a colour name.
+pub fn parse_background(s: &str) -> Option<Background> {
+    if s == "terminal" {
+        return Some(Background::Terminal);
+    }
+    hex(s).or_else(|| named(s)).map(Background::Color)
+}
+
 fn hex(s: &str) -> Option<Color> {
     let h = s.strip_prefix('#')?;
     if h.len() != 6 {
@@ -255,6 +263,17 @@ impl Theme {
     }
 
     /// Style for a scope with dotted fallback (`a.b.c` → `a.b` → `a`).
+    /// This theme with its background replaced (`theme_background`).
+    pub fn with_background(mut self, bg: Background) -> Theme {
+        let st = self.styles.entry("ui.background".into()).or_default();
+        st.bg = match bg {
+            Background::Terminal => None,
+            Background::Color(c) => Some(c),
+        };
+        self.background = bg;
+        self
+    }
+
     pub fn get(&self, scope: &str) -> Style {
         let mut s = scope;
         loop {

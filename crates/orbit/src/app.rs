@@ -44,6 +44,8 @@ pub struct App {
     /// When to ask for ghost text, after typing stops (`orbit.ai.ghost`).
     ghost_due: std::cell::Cell<Option<std::time::Instant>>,
     keys: RefCell<crate::keylog::KeyLog>,
+    /// The theme and background last loaded, to notice Lua changing them.
+    theme_applied: RefCell<(String, Option<String>)>,
 }
 
 const HOST_COMMANDS: &[(&str, &str)] = &[
@@ -190,6 +192,7 @@ impl App {
             agents,
             ghost_due: Default::default(),
             keys: Default::default(),
+            theme_applied: Default::default(),
         };
         let theme = app.rt.editor.borrow().options.theme.clone();
         if let Err(e) = app.set_theme(&theme) {
@@ -200,11 +203,36 @@ impl App {
 
     pub fn set_theme(&self, name: &str) -> Result<(), String> {
         let h = self.host.borrow();
-        let t = Theme::load(name, &h.theme_dirs, h.palette)?;
+        let mut t = Theme::load(name, &h.theme_dirs, h.palette)?;
         let mut ed = self.rt.editor.borrow_mut();
+        let bg = ed.options.theme_background.clone();
+        if let Some(bg) = bg.as_deref().and_then(orbit_core::theme::parse_background) {
+            t = t.with_background(bg);
+        }
         ed.theme = t;
         ed.options.theme = name.to_string();
+        *self.theme_applied.borrow_mut() = (name.to_string(), bg);
         Ok(())
+    }
+
+    /// `theme` or `theme_background` set from Lua after startup.
+    fn follow_theme_options(&self) {
+        let (name, bg) = {
+            let ed = self.rt.editor.borrow();
+            (
+                ed.options.theme.clone(),
+                ed.options.theme_background.clone(),
+            )
+        };
+        let applied = self.theme_applied.borrow().clone();
+        if (name.clone(), bg) == applied || self.host.borrow().picker.is_some() {
+            return;
+        }
+        if let Err(e) = self.set_theme(&name) {
+            let mut ed = self.rt.editor.borrow_mut();
+            ed.options.theme = applied.0;
+            ed.error(e);
+        }
     }
 
     pub fn open_files(&self, files: &[PathBuf]) {
@@ -410,6 +438,7 @@ impl App {
     /// Asks for ghost text once typing has paused long enough.
     pub fn tick(&self, now: std::time::Instant) {
         self.keys.borrow_mut().expire(now);
+        self.follow_theme_options();
         if self.ghost_due.get().is_some_and(|d| now >= d) {
             self.ghost_due.set(None);
             let _ = crate::shell::ai_ghost(&self.rt, &self.shell, false);
@@ -678,7 +707,9 @@ impl App {
                 h.picker = None;
                 drop(h);
                 if let Some(t) = before {
-                    self.rt.editor.borrow_mut().theme = t;
+                    let mut ed = self.rt.editor.borrow_mut();
+                    ed.options.theme = t.name.clone();
+                    ed.theme = t;
                 }
                 return;
             }
@@ -978,6 +1009,41 @@ mod tests {
         assert_eq!(app.rt.editor.borrow().theme.name, "gruvbox", "live preview");
         feed(&app, "<esc>");
         assert_eq!(app.rt.editor.borrow().theme.name, "alfalfa");
+        assert_eq!(
+            app.rt.editor.borrow().options.theme,
+            "alfalfa",
+            "the option too"
+        );
+    }
+
+    #[test]
+    fn theme_options_set_from_lua_take_effect() {
+        use orbit_core::theme::Background;
+        let app = app();
+        app.rt
+            .exec(r##"orbit.option.set("theme", "gruvbox") orbit.option.set("theme_background", "#ff0000")"##, "t")
+            .unwrap();
+        app.tick(std::time::Instant::now());
+        let ed = app.rt.editor.borrow();
+        assert_eq!(ed.theme.name, "gruvbox");
+        assert_eq!(
+            ed.theme.background,
+            Background::Color(orbit_core::theme::Color::Rgb(255, 0, 0))
+        );
+        drop(ed);
+        assert!(app
+            .rt
+            .exec(r#"orbit.option.set("theme_background", "notacolour")"#, "t")
+            .is_err());
+        app.rt
+            .exec(r#"orbit.option.set("theme", "no-such-theme")"#, "t")
+            .unwrap();
+        app.tick(std::time::Instant::now());
+        assert_eq!(
+            app.rt.editor.borrow().options.theme,
+            "gruvbox",
+            "a bad name is put back"
+        );
     }
 
     #[test]
