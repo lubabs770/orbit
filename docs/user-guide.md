@@ -381,6 +381,22 @@ ending in `/`.
 | add a line | creates an empty file; ending in `/` makes a folder |
 | `<ret>` | (no `:w`) opens the file or folder under the cursor |
 | `-` | (no `:w`) goes up a folder |
+| `(` | (no `:w`) shows or hides the details |
+
+Each name has dimmed details beside it: permissions, owner, size, created
+and modified (`Dec 24 14:05`, or `Dec 24  2025` when older than six
+months). They aren't text: editing only ever touches names, and a new line
+has none until `:w`. Creation time isn't kept by every filesystem, and
+permissions and owner are Unix only: those show blank. A narrow window
+drops columns from the left first. In `init.lua`:
+
+```lua
+orbit.dired.details = false                    -- start hidden; ( shows them
+orbit.dired.columns = { "size", "modified" }   -- any of perms owner size created modified
+orbit.dired.columns = { "perms", function(e) return e.link and "link" or "" end }
+```
+
+A function column gets the `orbit.fs.list` entry and returns its text.
 
 `:w` asks first when something would be deleted ("rename 1, delete 2,
 create 0: apply? (y/n)"); `n` keeps your edits. Renaming onto a name that

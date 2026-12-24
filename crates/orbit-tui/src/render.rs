@@ -9,6 +9,7 @@ use orbit_core::{Editor, ViewId};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
+use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -326,6 +327,70 @@ fn diag_style(th: &Theme, sev: orbit_core::diagnostics::Severity) -> Style {
 }
 
 /// The popup below the cursor (or above it), kept inside `edit`.
+/// A buffer's `line_details` laid out as columns before the text.
+struct Details<'a> {
+    rows: HashMap<usize, &'a [String]>,
+    /// Width of each column shown, after `skip` dropped from the left.
+    widths: Vec<u16>,
+    skip: usize,
+    width: u16,
+}
+
+impl<'a> Details<'a> {
+    /// Columns are dropped from the left until the text keeps at least
+    /// `MIN_TEXT` columns (a narrow window keeps the names readable).
+    fn layout(b: &'a orbit_core::editor::Buffer, room: u16) -> Details<'a> {
+        const MIN_TEXT: u16 = 20;
+        let t = b.text.slice(..);
+        let mut rows = HashMap::new();
+        for (mark, cols) in &b.line_details {
+            // a line deleted or retyped has no details any more
+            let Some((s, e)) = b.marks.get(*mark) else {
+                continue;
+            };
+            if e <= s || s > t.len_chars() {
+                continue;
+            }
+            let line = t.char_to_line(s);
+            if t.line_to_char(line) == s {
+                rows.insert(line, cols.as_slice());
+            }
+        }
+        let n = rows.values().map(|c| c.len()).max().unwrap_or(0);
+        let mut widths = vec![0u16; n];
+        for cols in rows.values() {
+            for (i, c) in cols.iter().enumerate() {
+                widths[i] = widths[i].max(c.width() as u16);
+            }
+        }
+        let total = |skip: usize| widths[skip..].iter().map(|w| w + 2).sum::<u16>();
+        let mut skip = 0;
+        while skip < n && total(skip) + MIN_TEXT > room {
+            skip += 1;
+        }
+        let width = total(skip);
+        Details {
+            rows,
+            widths: widths[skip..].to_vec(),
+            skip,
+            width,
+        }
+    }
+
+    fn draw(&self, buf: &mut Buffer, x: u16, y: u16, line: usize, st: Style) {
+        let Some(cols) = self.rows.get(&line) else {
+            return;
+        };
+        let mut x = x;
+        for (i, w) in self.widths.iter().enumerate() {
+            if let Some(c) = cols.get(self.skip + i) {
+                text(buf, x, y, x + w, c, st);
+            }
+            x += w + 2;
+        }
+    }
+}
+
 /// `line` broken at spaces into rows of at most `width` columns; a word
 /// longer than a row is broken inside.
 fn wrap(line: &str, width: usize) -> Vec<String> {
@@ -592,8 +657,9 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
     if r.width <= gutter_w || r.height == 0 {
         return;
     }
-    let tx = r.x + gutter_w;
-    let tw = r.width - gutter_w;
+    let details = Details::layout(b, r.width - gutter_w);
+    let tx = r.x + gutter_w + details.width;
+    let tw = r.width - gutter_w - details.width;
     info.views
         .push((id, Rect::new(tx, r.y, tw, r.height), v.scroll));
 
@@ -725,6 +791,13 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             };
             text(buf, r.x + 1, y, tx, &s, st);
         }
+        details.draw(
+            buf,
+            r.x + gutter_w,
+            y,
+            line,
+            base.patch(style(th.get("ui.linenr").patch(th.get("ui.virtual")))),
+        );
         if let Some((_, _, h)) = hunks.iter().find(|(f, l, _)| *f <= line && line <= *l) {
             let mark = match h.kind {
                 orbit_core::diagnostics::HunkKind::Removed => "▔",

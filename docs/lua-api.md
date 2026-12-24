@@ -168,6 +168,7 @@ Commands: `process.open`, `process.send_input`, `process.history_prev`,
 ```lua
 orbit.adapter.define("words", {
   list = function(ctx)                -- ctx.arg; set ctx.title, ctx.cwd if you like
+    -- an item may add details = { "col", ... }: dimmed columns before it
     return { "one", { id = "2", text = "two" } }   -- one line each
   end,
   apply = function(ctx, ch)           -- on :w; error() or return a string to fail
@@ -184,7 +185,9 @@ It asks first when something would be deleted.
 
 Helpers adapters use:
 ```lua
-orbit.fs.list(dir)          -- { {name=, dir=true|false}, ... }, folders first
+orbit.fs.list(dir)          -- { {name=, dir=true|false, size=, modified=, created=,
+                            --    link=, mode="-rw-r--r--", owner=}, ... }, folders first;
+                            --    times are Unix seconds; created, mode, owner may be nil
 orbit.fs.rename(from, to)   -- makes to's folder; refuses an existing to
 orbit.fs.trash(path)        -- system trash; an error (nothing deleted) if it can't
 orbit.fs.mkdir(path)  orbit.fs.touch(path)  orbit.fs.is_dir(path)  orbit.fs.exists(path)

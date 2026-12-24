@@ -86,24 +86,34 @@ fn ctx(rt: &Runtime, adapter: &str, arg: &str, buf: Option<BufferId>) -> Result<
 }
 
 /// `list` results: strings, or `{ id =, text = }` tables.
-fn items(v: Table) -> Result<Vec<(String, String)>, String> {
+/// (id, text, details): `details` are read-only columns shown before the
+/// line (`{ text = "a.txt", details = { "-rw-r--r--", "4.2K" } }`).
+type Item = (String, String, Vec<String>);
+
+fn items(v: Table) -> Result<Vec<Item>, String> {
     let mut out = Vec::new();
     for item in v.sequence_values::<Value>() {
-        let (id, text) = match item.map_err(|e| e.to_string())? {
+        let (id, text, details) = match item.map_err(|e| e.to_string())? {
             Value::String(s) => {
                 let s = s.to_string_lossy();
-                (s.clone(), s)
+                (s.clone(), s, Vec::new())
             }
             Value::Table(t) => {
                 let text: String = t.get("text").map_err(|e| e.to_string())?;
                 let id: Option<String> = t.get("id").map_err(|e| e.to_string())?;
-                (id.unwrap_or_else(|| text.clone()), text)
+                let details: Option<Vec<String>> =
+                    t.get("details").map_err(|e| format!("details: {e}"))?;
+                (
+                    id.unwrap_or_else(|| text.clone()),
+                    text,
+                    details.unwrap_or_default(),
+                )
             }
             other => return Err(format!("list: unexpected {}", other.type_name())),
         };
         // one item, one line
         let text = text.lines().next().unwrap_or("").to_string();
-        out.push((id, text));
+        out.push((id, text, details));
     }
     Ok(out)
 }
@@ -161,7 +171,7 @@ pub fn open(
         None => ed.new_buffer(Rope::new(), None),
     };
     ed.show_buffer(buf);
-    let mut text: String = items.iter().map(|(_, t)| format!("{t}\n")).collect();
+    let mut text: String = items.iter().map(|(_, t, _)| format!("{t}\n")).collect();
     if text.is_empty() {
         text.push('\n');
     }
@@ -181,9 +191,16 @@ pub fn open(
     b.title = Some(title.unwrap_or_else(|| format!("*{adapter}* {arg}")));
     b.cwd = cwd.map(PathBuf::from).or(b.cwd.take());
     let line = focus
-        .and_then(|f| items.iter().position(|(id, _)| id == f))
+        .and_then(|f| items.iter().position(|(id, _, _)| id == f))
         .unwrap_or(0);
-    let lines = mark_lines(b, items);
+    let details: Vec<Vec<String>> = items.iter().map(|(_, _, d)| d.clone()).collect();
+    let lines = mark_lines(b, items.into_iter().map(|(id, t, _)| (id, t)).collect());
+    b.line_details = lines
+        .iter()
+        .zip(details)
+        .filter(|(_, d)| !d.is_empty())
+        .map(|(l, d)| (l.mark, d))
+        .collect();
     let pos = b.text.line_to_char(line.min(b.text.len_lines() - 1));
     ed.set_selection(Selection::point(pos));
     ed.set_mode(Mode::Normal);
@@ -569,21 +586,52 @@ pub fn lua_api(rt: &Runtime, adapters: &Rc<RefCell<Adapters>>) -> mlua::Result<(
     fs.set(
         "list",
         lua.create_function(|lua, dir: String| {
-            let mut entries: Vec<(bool, String)> = std::fs::read_dir(&dir)
-                .map_err(|e| lua_err(format!("{dir}: {e}")))?
-                .filter_map(Result::ok)
-                .map(|e| {
-                    let is_dir = e.path().is_dir();
-                    (!is_dir, e.file_name().to_string_lossy().into_owned())
-                })
-                .collect();
+            let mut entries: Vec<(bool, String, Option<std::fs::Metadata>)> =
+                std::fs::read_dir(&dir)
+                    .map_err(|e| lua_err(format!("{dir}: {e}")))?
+                    .filter_map(Result::ok)
+                    .map(|e| {
+                        let is_dir = e.path().is_dir();
+                        // the link itself, so a broken link still lists
+                        let meta = std::fs::symlink_metadata(e.path()).ok();
+                        (!is_dir, e.file_name().to_string_lossy().into_owned(), meta)
+                    })
+                    .collect();
             // folders first, then by name
-            entries.sort();
+            entries.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+            let secs = |t: std::io::Result<std::time::SystemTime>| {
+                t.ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+            };
+            let mut owners: HashMap<u32, String> = HashMap::new();
             let out = lua.create_table()?;
-            for (file, name) in entries {
+            for (file, name, meta) in entries {
                 let t = lua.create_table()?;
                 t.set("name", name)?;
                 t.set("dir", !file)?;
+                if let Some(m) = meta {
+                    t.set("size", m.len())?;
+                    t.set("modified", secs(m.modified()))?;
+                    // not every filesystem records it: nil then
+                    t.set("created", secs(m.created()))?;
+                    t.set("link", m.file_type().is_symlink())?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        t.set(
+                            "mode",
+                            crate::fsinfo::mode_string(m.mode(), m.file_type().is_symlink()),
+                        )?;
+                        let uid = m.uid();
+                        let owner = owners
+                            .entry(uid)
+                            .or_insert_with(|| crate::fsinfo::user_name(uid));
+                        t.set("owner", owner.clone())?;
+                    }
+                    #[cfg(not(unix))]
+                    let _ = &mut owners;
+                }
                 out.push(t)?;
             }
             Ok(out)

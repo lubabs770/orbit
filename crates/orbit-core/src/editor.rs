@@ -85,6 +85,11 @@ pub struct Buffer {
     /// Where the last window to leave this buffer had its cursor and
     /// scroll, so coming back (`:bn`, `:e`, after `gd`) resumes there.
     pub left_at: Option<(Selection, (usize, usize))>,
+    /// Read-only columns drawn dimmed before a line's text, never part of
+    /// it (a folder listing's permissions, size, dates): the mark of the
+    /// line they belong to, and the columns. They follow the line through
+    /// edits; a new line has none.
+    pub line_details: Vec<(u64, Vec<String>)>,
 }
 
 /// What a terminal shows right now (see `terminal.rs` in the app).
@@ -655,6 +660,7 @@ impl Editor {
                 colors: Vec::new(),
                 disk_mtime: None,
                 left_at: None,
+                line_details: Vec::new(),
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
