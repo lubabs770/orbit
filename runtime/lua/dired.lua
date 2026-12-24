@@ -38,6 +38,21 @@ orbit.adapter.define("dir", {
   end,
   apply = function(ctx, ch)
     local dir = ctx.arg
+    -- check every rename first, so one refused name changes nothing
+    local leaving = {}
+    for _, r in ipairs(ch.renamed) do
+      leaving[bare(r.id)] = true
+    end
+    local taken = {}
+    for _, r in ipairs(ch.renamed) do
+      local to = bare(r.text)
+      -- a.txt -> A.txt on a case-insensitive disk "exists": it's itself
+      local itself = to:lower() == bare(r.id):lower()
+      if taken[to] or (orbit.fs.exists(join(dir, to)) and not leaving[to] and not itself) then
+        return to .. " already exists: nothing was changed"
+      end
+      taken[to] = true
+    end
     for _, r in ipairs(ch.renamed) do
       orbit.fs.rename(join(dir, bare(r.id)), join(dir, bare(r.text)))
     end
