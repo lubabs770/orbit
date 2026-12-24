@@ -127,6 +127,8 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 
 - 2026-12-23: real terminal (branch real-terminal): `:term` runs programs in a full emulator (`alacritty_terminal`; crates/orbit/src/terminal.rs), replacing M4 decision 1 for `:term` only (Sam). `:proc`, `<space>e` and runbooks keep the editable process buffers. Sam may want an editable terminal later: `Buffer::colors` already keeps colours on plain text.
 
+- 2026-12-23: keys overlay (`show_keys`, `:show-keys`; crates/orbit/src/keylog.rs) and dividers between stacked windows (branch keys-and-dividers, on top of real-terminal).
+
 ## Next (follow-ups, none blocking)
 - Terminal: join lines the terminal wrapped when yanking; cursor shapes; focus reports
 - M4 gaps: a pty line over ~1 KB to a program in canonical mode is cut short; runbook sessions and process buffers are Unix-only (Windows uses pipes, no pty); `env` adapter needs a setenv API; a runbook run is two undo steps; folds don't come back on undo

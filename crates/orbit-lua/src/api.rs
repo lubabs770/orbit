@@ -474,6 +474,7 @@ fn set_option(e: &mut Editor, name: &str, v: Value) -> mlua::Result<()> {
             }
             o.terminal_escape = s;
         }
+        "show_keys" => o.show_keys = as_bool(&v)?,
         "zoxide" => o.zoxide = as_bool(&v)?,
         "output_split" => {
             let s = as_str(&v)?;
@@ -553,6 +554,7 @@ fn get_option(lua: &Lua, e: &Editor, name: &str) -> mlua::Result<Value> {
         "panel_max_height" => Value::Integer(o.panel_max_height as i64),
         "output_split" => s(&o.output_split)?,
         "terminal_escape" => s(&o.terminal_escape)?,
+        "show_keys" => Value::Boolean(o.show_keys),
         "zoxide" => Value::Boolean(o.zoxide),
         "line_numbers" => s(match o.line_numbers {
             LineNumbers::Absolute => "absolute",

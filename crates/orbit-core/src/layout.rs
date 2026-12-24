@@ -248,11 +248,16 @@ fn place(n: &Node, area: Rect, floating: bool, out: &mut Vec<Placed>) {
                         },
                         h: area.h,
                     },
+                    // and one row between stacked ones (floats have borders)
                     Dir::Horizontal => Rect {
                         x: area.x,
                         y: area.y + offset,
                         w: area.w,
-                        h: size,
+                        h: if i + 1 == count || floating {
+                            size
+                        } else {
+                            size.saturating_sub(1)
+                        },
                     },
                 };
                 place(c, rect, floating, out);
@@ -295,7 +300,7 @@ mod tests {
                 x: 40,
                 y: 0,
                 w: 40,
-                h: 10
+                h: 9
             }
         );
         assert_eq!(

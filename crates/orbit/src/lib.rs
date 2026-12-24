@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod ctl;
 pub mod git;
 pub mod jobs;
+pub mod keylog;
 pub mod lsp;
 pub mod mcp;
 pub mod picker;
