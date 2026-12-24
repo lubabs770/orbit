@@ -74,8 +74,13 @@ pub fn style(s: theme::Style) -> Style {
 fn put(buf: &mut Buffer, x: u16, y: u16, sym: &str, st: Style) {
     // Raw control characters (ESC, CR, BEL...) from file contents or names
     // would be sent to the terminal as escape sequences: show a placeholder.
+    // A zero-width character (U+200B, a BOM, direction marks) takes one
+    // column in the editor but none on screen: show it, or everything after
+    // it on the line is drawn one column off.
     let sym = if sym.chars().any(char::is_control) {
         "\u{fffd}"
+    } else if !sym.is_empty() && sym.width() == 0 {
+        "\u{2591}"
     } else {
         sym
     };
@@ -1167,6 +1172,13 @@ mod tests {
             .collect();
         // only the cursor cell may carry a background (and only via the theme)
         assert!(painted.len() <= 1, "{painted:?}");
+    }
+
+    #[test]
+    fn zero_width_chars_get_a_visible_cell() {
+        let ed = editor("#[a|]#b\u{200B}cd");
+        let r = rows(&render(&ed, 20, 3, None));
+        assert!(r[0].contains("ab\u{2591}cd"), "{:?}", r[0]);
     }
 
     #[test]
