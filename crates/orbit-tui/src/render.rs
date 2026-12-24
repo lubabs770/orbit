@@ -190,7 +190,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
     let placed: Vec<Placed> = ed.layout.compute(core_rect);
     let sep = base.patch(style(th.get("ui.window")));
     let tiled: Vec<_> = placed.iter().filter(|p| !p.floating).collect();
-    draw_dividers(buf, edit, &tiled, sep);
+    let bar = base.patch(style(th.get("ui.statusline")));
+    draw_dividers(buf, edit, &tiled, sep, bar);
     for p in &placed {
         let r = Rect::new(p.rect.x, p.rect.y, p.rect.w, p.rect.h);
         let inner = if p.floating {
@@ -228,8 +229,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
     info
 }
 
-/// Lines between side-by-side and stacked windows, joined where they meet.
-fn draw_dividers(buf: &mut Buffer, edit: Rect, tiled: &[&Placed], st: Style) {
+/// A line between side-by-side windows, and an empty statusline between stacked ones.
+fn draw_dividers(buf: &mut Buffer, edit: Rect, tiled: &[&Placed], line: Style, bar: Style) {
     let mut cells = std::collections::HashSet::new();
     for p in tiled {
         let (right, bottom) = (p.rect.x + p.rect.w, p.rect.y + p.rect.h);
@@ -251,16 +252,12 @@ fn draw_dividers(buf: &mut Buffer, edit: Rect, tiled: &[&Placed], st: Style) {
         let down = has(Some(x), Some(y + 1));
         let left = has(x.checked_sub(1), Some(y));
         let right = has(Some(x + 1), Some(y));
-        let line = match (up, down, left, right) {
-            (true, true, true, true) => "┼",
-            (true, true, false, true) => "├",
-            (true, true, true, false) => "┤",
-            (false, true, true, true) => "┬",
-            (true, false, true, true) => "┴",
-            (_, _, false, false) => "│",
-            _ => "─",
-        };
-        put(buf, x, y, line, st);
+        // a line that passes the end of a bar stays whole; a bar runs over one that ends on it
+        if !(left || right) || (up && down && !(left && right)) {
+            put(buf, x, y, "│", line);
+        } else {
+            put(buf, x, y, " ", bar);
+        }
     }
 }
 
@@ -990,19 +987,40 @@ mod tests {
     }
 
     #[test]
-    fn dividers_between_stacked_windows_join_the_vertical_one() {
-        let mut ed = editor("#[a|]#bc");
-        ed.run_native("window.split_v", &vec![]).unwrap();
-        ed.run_native("window.split_h", &vec![]).unwrap();
-        let r = rows(&render(&ed, 21, 8, None));
-        assert_eq!(r.iter().filter(|r| r.contains("├──")).count(), 1, "{r:?}");
-        assert_eq!(r.iter().filter(|r| r.contains('│')).count(), 6, "{r:?}");
-        // and a vertical one that ends on a horizontal one
-        let mut ed = editor("#[a|]#bc");
-        ed.run_native("window.split_h", &vec![]).unwrap();
-        ed.run_native("window.split_v", &vec![]).unwrap();
-        let r = rows(&render(&ed, 21, 8, None));
-        assert_eq!(r.iter().filter(|r| r.contains("─┬─")).count(), 1, "{r:?}");
+    fn stacked_windows_are_divided_by_an_empty_statusline() {
+        let draw_splits = |splits: [&str; 2]| {
+            let mut ed = editor("#[a|]#bc");
+            for s in splits {
+                ed.run_native(s, &vec![]).unwrap();
+            }
+            let buf = render(&ed, 21, 8, None);
+            let bar = style(ed.theme.get("ui.statusline")).add_modifier;
+            assert!(!bar.is_empty());
+            // per row above the statusline: the cells that look like it
+            let bars: Vec<usize> = (0..7)
+                .map(|y| {
+                    (0..21)
+                        .filter(|&x| {
+                            let c = buf.cell((x, y)).unwrap();
+                            c.symbol() == " " && c.modifier == bar
+                        })
+                        .count()
+                })
+                .filter(|&n| n > 2)
+                .collect();
+            let lines = rows(&buf).iter().filter(|r| r.contains('│')).count();
+            (bars, lines)
+        };
+        // the vertical line runs past the end of the bar
+        assert_eq!(
+            draw_splits(["window.split_v", "window.split_h"]),
+            (vec![11], 7)
+        );
+        // the bar runs over the end of the vertical line
+        assert_eq!(
+            draw_splits(["window.split_h", "window.split_v"]),
+            (vec![21], 4)
+        );
     }
 
     #[test]
