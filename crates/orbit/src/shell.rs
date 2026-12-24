@@ -224,14 +224,59 @@ fn real_dir(base: &Path, arg: &str) -> Result<PathBuf, String> {
 }
 
 /// `cd X` (or bare `cd`) as a whole command line.
-fn as_cd(cmd: &str) -> Option<&str> {
+/// A command cut to fit a message.
+fn short_command(cmd: &str) -> String {
+    let cmd = cmd.trim();
+    if cmd.chars().count() <= 40 {
+        return cmd.to_string();
+    }
+    format!("{}…", cmd.chars().take(39).collect::<String>())
+}
+
+/// The folder a `cd` line names, read the way a shell would: quotes,
+/// backslash escapes and `$VAR` / `${VAR}`. `None` for anything else
+/// (pipes, `;`, command substitution): those run in a shell.
+fn as_cd(cmd: &str) -> Option<String> {
     let t = cmd.trim();
     if t == "cd" {
-        return Some("~");
+        return Some("~".into());
     }
-    t.strip_prefix("cd ")
-        .map(str::trim)
-        .filter(|a| !a.contains(['&', ';', '|']))
+    let arg = t.strip_prefix("cd ")?.trim();
+    if arg.contains(['&', ';', '|', '`']) || arg.contains("$(") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = arg.chars().peekable();
+    let mut quote: Option<char> = None;
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, '\\') | (Some('"'), '\\') => out.extend(chars.next()),
+            (None, ' ') => return None, // two words: not a plain cd
+            (None | Some('"'), '$') => {
+                let braced = chars.peek() == Some(&'{');
+                if braced {
+                    chars.next();
+                }
+                let mut name = String::new();
+                while let Some(&n) = chars.peek() {
+                    if n.is_ascii_alphanumeric() || n == '_' {
+                        name.push(n);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                if braced && chars.next() != Some('}') {
+                    return None;
+                }
+                out.push_str(&std::env::var(&name).unwrap_or_default());
+            }
+            (_, c) => out.push(c),
+        }
+    }
+    (quote.is_none()).then_some(out)
 }
 
 /// Runs a host command from this module; `None` if `name` isn't ours.
@@ -363,14 +408,17 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
     let mut cmds: Vec<(String, (usize, usize), usize)> = Vec::new();
     for r in ed.selection().iter() {
         let (from, to) = (r.from(), r.to());
-        let (range, last_line) = if to - from <= 1 {
+        let bare = to - from <= 1;
+        let (range, last_line) = if bare {
             let l = t.char_to_line(from);
             ((t.line_to_char(l), line_end(t, l)), l)
         } else {
             ((from, to), t.char_to_line(to.saturating_sub(1).max(from)))
         };
         let cmd = t.slice(range.0..range.1).to_string();
-        if !cmd.trim().is_empty() && !cmds.iter().any(|c| c.2 == last_line) {
+        // two bare cursors on one line mean that line once; real
+        // selections each run, even side by side on one line
+        if !cmd.trim().is_empty() && !(bare && cmds.iter().any(|c| c.2 == last_line)) {
             cmds.push((cmd, range, last_line));
         }
     }
@@ -381,7 +429,7 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
     // `cd X` changes the buffer's folder instead of running a shell
     if let [(c, _, _)] = cmds.as_slice() {
         if let Some(dir) = as_cd(c) {
-            let d = resolve_dir(&cwd, dir, ed.options.zoxide)?;
+            let d = resolve_dir(&cwd, &dir, ed.options.zoxide)?;
             ed.info(format!("cwd: {}", d.display()));
             ed.buffer_mut().cwd = Some(d);
             return Ok(());
@@ -1442,10 +1490,13 @@ impl App {
                         command: command.clone(),
                         code,
                     });
+                    // a long command (the runner's temp path) would push
+                    // the result off the statusline
+                    let shown = short_command(&command);
                     match &result {
-                        Ok(0) => ed.info(format!("`{command}` done")),
-                        Ok(c) => ed.error(format!("`{command}` exited {c}")),
-                        Err(e) => ed.error(format!("`{command}`: {e}")),
+                        Ok(0) => ed.info(format!("`{shown}` done")),
+                        Ok(c) => ed.error(format!("`{shown}` exited {c}")),
+                        Err(e) => ed.error(format!("`{shown}`: {e}")),
                     }
                 }
                 let mut sh = self.shell.borrow_mut();

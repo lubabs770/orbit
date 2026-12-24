@@ -449,3 +449,40 @@ fn runner_compiles_and_runs_c_then_removes_the_binary() {
     assert!(leftovers.is_empty(), "{leftovers:?}");
     let _ = std::fs::remove_dir_all(f.parent().unwrap());
 }
+
+#[test]
+fn two_selections_on_one_line_both_run() {
+    let app = app("echo A ; echo B");
+    feed(&app, "xsecho [AB]<ret><A-!>");
+    wait(&app);
+    let t = text(&app);
+    assert!(t.contains("\nA\n") || t.contains("\nA"), "{t:?}");
+    assert!(t.contains('B') && t.matches('B').count() >= 2, "{t:?}");
+}
+
+#[test]
+fn a_cd_line_reads_quotes_escapes_and_variables() {
+    let d = std::env::temp_dir().join(format!("orbit-cdq-{}", std::process::id()));
+    std::fs::create_dir_all(d.join("my dir")).unwrap();
+    let app = app("");
+    for line in [
+        format!("cd \"{}/my dir\"", d.display()),
+        format!("cd {}/my\\ dir", d.display()),
+        "cd $ORBIT_CD_TEST/my\\ dir".to_string(),
+    ] {
+        std::env::set_var("ORBIT_CD_TEST", &d);
+        let app2 = self::app(&line);
+        feed(&app2, "<A-!>");
+        let ed = app2.rt.editor.borrow();
+        assert!(
+            ed.buffer()
+                .cwd
+                .as_ref()
+                .is_some_and(|c| c.ends_with("my dir")),
+            "{line}: {:?}",
+            ed.last_message().map(|m| m.text.clone())
+        );
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(&d);
+}
