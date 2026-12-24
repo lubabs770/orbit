@@ -299,3 +299,92 @@ fn coming_back_to_a_folder_keeps_edits_not_yet_applied() {
     open_dir(&a, &d);
     assert_eq!(text(&a), edited);
 }
+
+fn details(app: &App) -> Vec<Vec<String>> {
+    let ed = app.rt.editor.borrow();
+    let mut d: Vec<_> = ed
+        .buffer()
+        .line_details
+        .iter()
+        .map(|(_, c)| c.clone())
+        .collect();
+    d.sort();
+    d
+}
+
+#[test]
+fn details_sit_beside_the_names_and_paren_toggles_them() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    assert_eq!(text(&a), "sub/\na.txt\nb.txt\n", "names only in the text");
+    let det = details(&a);
+    assert_eq!(det.len(), 3);
+    #[cfg(unix)]
+    assert!(det.iter().any(|c| c[0].starts_with("-rw")), "{det:?}");
+    assert_eq!(det[0].len(), 5, "perms, owner, size, created, modified");
+    // drawn dimmed before the name, never typed into the buffer
+    let row = |w: u16| {
+        let mut buf = orbit_tui::ratatui::buffer::Buffer::empty(
+            orbit_tui::ratatui::layout::Rect::new(0, 0, w, 8),
+        );
+        let ed = a.rt.editor.borrow();
+        let f = orbit_tui::Frame {
+            editor: &ed,
+            statusline: (vec![], vec![]),
+            which_key: None,
+            picker: None,
+            trail: None,
+            now: std::time::Instant::now(),
+        };
+        let area = buf.area;
+        orbit_tui::draw(&mut buf, area, &f);
+        (0..w)
+            .map(|x| buf[(x, 1)].symbol().to_string())
+            .collect::<String>()
+    };
+    // Windows has no Unix permissions: that column is blank there
+    #[cfg(unix)]
+    {
+        let wide = row(100);
+        let (perm, name) = (wide.find("rw"), wide.find("a.txt"));
+        assert!(perm.is_some() && perm < name, "{wide}");
+    }
+    // a narrow window drops columns from the left before squeezing names
+    let narrow = row(36);
+    assert!(
+        narrow.contains("a.txt") && !narrow.contains("rw"),
+        "{narrow}"
+    );
+    // ( hides them, ( brings them back, the cursor stays on its item
+    feed(&a, "j(");
+    assert!(details(&a).is_empty());
+    assert_eq!(text(&a), "sub/\na.txt\nb.txt\n");
+    feed(&a, "(");
+    assert_eq!(details(&a).len(), 3);
+    feed(&a, "A2<esc>:w<ret>");
+    assert!(
+        d.join("a.txt2").is_file(),
+        "rename still works: {}",
+        msg(&a)
+    );
+}
+
+#[test]
+fn columns_are_chosen_in_lua() {
+    let (a, d) = (app(), temp());
+    a.rt.exec(
+        r#"orbit.dired.columns = { "size", function(e) return e.dir and "D" or "F" end }"#,
+        "=t",
+    )
+    .unwrap();
+    open_dir(&a, &d);
+    let det = details(&a);
+    assert!(
+        det.contains(&vec!["-".to_string(), "D".to_string()]),
+        "{det:?}"
+    );
+    assert!(
+        det.contains(&vec!["    1".to_string(), "F".to_string()]),
+        "{det:?}"
+    );
+}
