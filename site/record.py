@@ -2,7 +2,8 @@
 """Records the landing page's demo by typing into a real orbit in a pty.
 Writes site/demo.mp4, site/demo.png (poster) and site/demo.vtt (captions).
 Needs agg and ffmpeg (brew install agg ffmpeg), and basedpyright on PATH
-(pip install basedpyright) for the language server scene.
+(pip install basedpyright) for the language server scene, and an orbit
+that has the show_keys option.
 Run: python3 site/record.py [path/to/orbit] [--font-dir DIR_WITH_IBM_PLEX_MONO]"""
 import argparse, codecs, fcntl, json, os, pathlib, pty, re, select, shutil, struct
 import subprocess, sys, termios, time
@@ -52,6 +53,7 @@ config = tmp / "config/orbit"
 config.mkdir(parents=True)
 (config / "init.lua").write_text(
     'orbit.option.set("theme", "gruvbox")\n'
+    'orbit.option.set("show_keys", true)\n'
     # only real errors: the demo code has no type annotations
     'orbit.lsp.languages.python.servers = { { name = "basedpyright",'
     ' cmd = { "basedpyright-langserver", "--stdio" },'
@@ -79,7 +81,7 @@ if pid == 0:
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
 
 start = time.time()
-events, cues, presses = [], [], []
+events, cues = [], []
 decode = codecs.getincrementaldecoder("utf-8")("replace").decode
 
 
@@ -95,14 +97,12 @@ def wait(seconds):
 
 
 def keys(text, gap=0.09):
-    for i, ch in enumerate(text):
-        presses.append((time.time() - start, ch, i > 0))
+    for ch in text:
         os.write(fd, ch.encode())
         wait(gap)
 
 
 def key(seq, after=0.7):
-    presses.append((time.time() - start, NAMES.get(seq, seq), False))
     os.write(fd, seq.encode())
     wait(after)
 
@@ -112,7 +112,6 @@ def cue(text):
 
 
 ESC, RET, TAB, ALT_RUN, DOWN = "\x1b", "\r", "\t", "\x1b!", "\x1b[B"
-NAMES = {ESC: "esc", RET: "enter", TAB: "tab", ALT_RUN: "alt-!", DOWN: "down", " ": "space"}
 
 wait(1.0)
 first = time.time() - start  # the video starts here, with the file drawn
@@ -183,30 +182,9 @@ end = time.time() - start
 os.kill(pid, 9)
 
 
-def key_overlay():
-    """The keys being pressed, as a one-row terminal recording: a label at the
-    right, on black, which ffmpeg makes transparent."""
-    clear = "\x1b[?25l\x1b[H\x1b[48;2;0;0;0m" + " " * COLS
-    out, tokens, last = [[0, "o", clear]], [], None
-    for t, name, joins in presses:
-        if last is not None and t - last > 1.0:  # a pause: the label goes, a new one starts
-            out.append([last + 1.0, "o", clear])
-            tokens = []
-        if joins and tokens:
-            tokens[-1] += name
-        else:
-            tokens.append(name)
-        label = f"  {'  '.join(tokens[-5:])}  "
-        out.append([t, "o", f"{clear}\x1b[1;{COLS - len(label)}H"
-                            f"\x1b[48;2;80;73;69m\x1b[38;2;235;219;178m{label}"])
-        last = t
-    out.append([last + 1.0, "o", clear])
-    return out
-
-
-def render(name, rows, evs):
+def render(evs):
     """Events to a gif. Times are trimmed so that everything drawn before `first` is there at 0."""
-    cast, gif = tmp / f"{name}.cast", tmp / f"{name}.gif"
+    cast, gif = tmp / "demo.cast", tmp / "demo.gif"
     # agg reads an underline colour (SGR 58) as other attributes, and draws white blocks: drop
     # it. A sequence cut in two by a read waits for its other half.
     clean, held = [], ""
@@ -217,7 +195,7 @@ def render(name, rows, evs):
         data = re.sub(r"\x1b\[58[;:][\d;:]*m", "", data)
         clean.append([t, kind, re.sub(r"\x1b\[4:[1-5]m", "\x1b[4m", data)])
     with cast.open("w") as f:
-        f.write(json.dumps({"version": 2, "width": COLS, "height": rows}) + "\n")
+        f.write(json.dumps({"version": 2, "width": COLS, "height": ROWS}) + "\n")
         for t, kind, data in clean:
             f.write(json.dumps([max(0.0, t - first), kind, data]) + "\n")
         f.write(json.dumps([end - first, "o", ""]) + "\n")
@@ -229,17 +207,10 @@ def render(name, rows, evs):
     return str(gif)
 
 
-def crop(rows):
-    # agg pads by one column and half a row on each side, in its own colour: cut that off
-    return f"fps=30,crop=trunc(iw*{COLS}/{COLS + 2}/2)*2:trunc(ih*{rows}/{rows + 1}/2)*2"
-
-
+# agg pads by one column and half a row on each side, in its own colour: cut that off
+crop = f"fps=30,crop=trunc(iw*{COLS}/{COLS + 2}/2)*2:trunc(ih*{ROWS}/{ROWS + 1}/2)*2"
 ff = ["ffmpeg", "-y", "-loglevel", "error"]
-subprocess.run([*ff, "-i", render("demo", ROWS, events), "-i", render("keys", 1, key_overlay()),
-                "-filter_complex",
-                f"[0]{crop(ROWS)}[v];"
-                f"[1]{crop(1)},format=rgba,colorkey=0x000000:0.1,colorchannelmixer=aa=0.85[k];"
-                f"[v][k]overlay=0:H*{ROWS - 2.6}/{ROWS}:eof_action=pass",
+subprocess.run([*ff, "-i", render(events), "-vf", crop,
                 "-c:v", "libx264", "-preset", "veryslow", "-crf", "22", "-pix_fmt", "yuv420p",
                 "-movflags", "+faststart", str(site / "demo.mp4")], check=True)
 subprocess.run([*ff, "-ss", str(cues[-1][0] - first - 0.4), "-i", str(site / "demo.mp4"), "-frames:v", "1",
