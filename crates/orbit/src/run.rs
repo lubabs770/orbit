@@ -29,6 +29,8 @@ enum AppEvent {
     Input(Event),
     Socket,
     /// SIGTERM or SIGHUP (the terminal window closed): save and quit.
+    // ponytail: Unix only; Windows console close (CTRL_CLOSE_EVENT) if asked
+    #[cfg_attr(not(unix), allow(dead_code))]
     Hangup,
 }
 
