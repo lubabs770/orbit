@@ -55,8 +55,10 @@ impl Runtime {
         rt.lua.load("if jit then jit.off() end").exec()?;
         {
             // Stop runaway Lua (`while true do end`) instead of freezing.
+            // Global, so coroutines get it too (a per-thread hook would
+            // leave `coroutine.wrap(function() while true do end end)` free).
             let deadline = rt.deadline.clone();
-            rt.lua.set_hook(
+            rt.lua.set_global_hook(
                 mlua::HookTriggers::new().every_nth_instruction(10_000),
                 move |_, _| match deadline.get() {
                     Some(d) if std::time::Instant::now() > d => Err(mlua::Error::runtime(
@@ -74,6 +76,16 @@ impl Runtime {
         reg.set("next_hook", 1i64)?;
         rt.lua.set_named_registry_value(REG, reg)?;
         api::install(&rt)?;
+        // stdout is the screen: print goes to the message line instead
+        rt.lua
+            .load(
+                r##"print = function(...)
+                    local t = {}
+                    for i = 1, select("#", ...) do t[i] = tostring((select(i, ...))) end
+                    orbit.message(table.concat(t, "\t"))
+                end"##,
+            )
+            .exec()?;
         Ok(rt)
     }
 
