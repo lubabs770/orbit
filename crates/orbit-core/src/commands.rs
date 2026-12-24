@@ -170,11 +170,16 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
     ("search.prev", "previous search match", |e, _| {
         repeat(e, 0, |e| search_step(e, false))
     }),
-    ("edit.delete", "delete selection", |e, _| delete(e)),
+    ("edit.delete", "delete selection", |e, _| {
+        delete(e)?;
+        leave_select(e);
+        Ok(())
+    }),
     ("edit.change", "change selection", |e, _| change(e)),
     ("edit.yank", "yank selection", |e, _| {
         let n = yank(e);
         e.info(format!("yanked {n} selection(s)"));
+        leave_select(e);
         Ok(())
     }),
     ("edit.paste_after", "paste after", |e, _| {
@@ -864,6 +869,13 @@ fn search_step(e: &mut Editor, forward: bool) -> R {
         e.set_selection(Selection::single(start, end));
     }
     Ok(())
+}
+
+/// An action ends select mode, as in Helix.
+fn leave_select(e: &mut Editor) {
+    if e.mode == Mode::Select {
+        e.set_mode(Mode::Normal);
+    }
 }
 
 /// Copies selected text into the default register; returns the count.

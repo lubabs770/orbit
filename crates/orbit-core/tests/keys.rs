@@ -722,3 +722,12 @@ fn search_in_select_mode_extends_the_selection() {
     feed(&mut ed, "/dog<ret>");
     assert_eq!(state(&ed), "cat #[dog|]# cat\n");
 }
+
+#[test]
+fn delete_and_yank_end_select_mode() {
+    let mut ed = editor("#[a|]#bc\n");
+    feed(&mut ed, "vly");
+    assert_eq!(ed.mode, orbit_core::Mode::Normal);
+    feed(&mut ed, "vd");
+    assert_eq!(ed.mode, orbit_core::Mode::Normal);
+}
