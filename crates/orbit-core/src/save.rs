@@ -23,10 +23,47 @@ pub fn canonical(path: &Path) -> std::io::Result<std::path::PathBuf> {
     Ok(p)
 }
 
+/// Follows symlinks, including one whose target doesn't exist yet.
+fn resolve(path: &Path) -> std::path::PathBuf {
+    if let Ok(p) = std::fs::canonicalize(path) {
+        return p;
+    }
+    let mut p = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::read_link(&p) {
+            Ok(target) => {
+                p = match p.parent() {
+                    Some(dir) if target.is_relative() => dir.join(target),
+                    _ => target,
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    p
+}
+
+/// When the file at `path` was last changed, if it exists.
+pub fn modified_time(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Refuses to replace a read-only file (the rename would ignore its mode).
+pub fn check_writable(path: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(resolve(path)) {
+        Ok(m) if m.permissions().readonly() => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the file is read-only (:w! to write it anyway)",
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub fn atomic_write(path: &Path, text: &Rope) -> std::io::Result<()> {
     // Write through symlinks (dotfile setups) instead of replacing them.
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = resolve(path);
     let path = resolved.as_path();
+    let existing = std::fs::metadata(path).ok();
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
@@ -41,16 +78,17 @@ pub fn atomic_write(path: &Path, text: &Rope) -> std::io::Result<()> {
         opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            // private until the original's permissions are copied over
+            // An existing file's copy stays private until its permissions
+            // are copied over; a new file gets the usual 0666 minus umask.
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            opts.mode(if existing.is_some() { 0o600 } else { 0o666 });
         }
         let _ = std::fs::remove_file(&tmp);
         let mut f = opts.open(&tmp)?;
         for chunk in text.chunks() {
             f.write_all(chunk.as_bytes())?;
         }
-        if let Ok(meta) = std::fs::metadata(path) {
+        if let Some(meta) = &existing {
             f.set_permissions(meta.permissions())?;
         }
         f.sync_all()?;

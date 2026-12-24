@@ -79,6 +79,9 @@ pub struct Buffer {
     pub screen: Option<Screen>,
     /// Colours of a terminal's text: (from, to) in chars, sorted.
     pub colors: Vec<(usize, usize, crate::theme::Style)>,
+    /// When the file was last read or written by Orbit, to notice changes
+    /// another program made before `:w` overwrites them.
+    pub disk_mtime: Option<std::time::SystemTime>,
 }
 
 /// What a terminal shows right now (see `terminal.rs` in the app).
@@ -271,6 +274,8 @@ const EX_WORDS: &[&str] = &[
     "quit",
     "quit!",
     "wq",
+    "w!",
+    "wq!",
     "edit",
     "open",
     "theme",
@@ -634,6 +639,7 @@ impl Editor {
                 ghost: None,
                 screen: None,
                 colors: Vec::new(),
+                disk_mtime: None,
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -663,11 +669,13 @@ impl Editor {
     /// Opens `path` (or switches to it if already open) in the focused view.
     pub fn open(&mut self, path: &Path) -> std::io::Result<BufferId> {
         let path = absolutize(path);
-        if let Some(b) = self
-            .buffers
-            .values()
-            .find(|b| b.path.as_deref() == Some(&path))
-        {
+        // The same file by another spelling (`..`, a symlink) is the same buffer.
+        let real = crate::save::canonical(&path).ok();
+        if let Some(b) = self.buffers.values().find(|b| {
+            b.path.as_deref() == Some(&path)
+                || real.is_some()
+                    && b.path.as_deref().and_then(|p| crate::save::canonical(p).ok()) == real
+        }) {
             let id = b.id;
             self.show_buffer(id);
             return Ok(id);
@@ -677,7 +685,11 @@ impl Editor {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Rope::new(),
             Err(e) => return Err(e),
         };
+        let mtime = crate::save::modified_time(&path);
         let id = self.new_buffer(text, Some(path));
+        if let Some(b) = self.buffers.get_mut(&id) {
+            b.disk_mtime = mtime;
+        }
         // Replace an untouched scratch buffer instead of piling them up.
         let old = self.view().buffer;
         self.show_buffer(id);
@@ -1363,6 +1375,8 @@ impl Editor {
         };
         let name = match word {
             "w" | "write" => return Ok(whole_rest("file.save")),
+            "w!" | "write!" => return Ok(whole_rest("file.save_force")),
+            "wq!" | "x!" => return Ok(whole_rest("file.write_quit_force")),
             "q" | "quit" => "file.quit",
             "q!" | "quit!" => "file.quit_force",
             "wq" | "x" => return Ok(whole_rest("file.write_quit")),

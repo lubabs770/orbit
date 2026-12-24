@@ -632,6 +632,7 @@ fn prompt(a: &mut Agent, session: &str, text: &str) {
 fn saved(ed: &mut Editor, buf: BufferId) {
     if let Some(b) = ed.buffers.get_mut(&buf) {
         b.history.mark_saved();
+        b.disk_mtime = b.path.as_deref().and_then(orbit_core::save::modified_time);
         b.modified = false;
     }
 }

@@ -776,6 +776,7 @@ fn ai_start(
         ed.apply_to_buffer(out, Transaction::change(&doc, [(end, end, Some(head))]));
         let b = ed.buffers.get_mut(&out).expect("exists");
         b.history.mark_saved();
+        b.disk_mtime = b.path.as_deref().and_then(orbit_core::save::modified_time);
         b.modified = false;
         let end = ed.buffers[&out].text.len_chars();
         jobs[0].1 = (end, end);
@@ -1425,6 +1426,7 @@ impl App {
                         if is_output_buffer {
                             // output buffers never hold work to lose: :q won't nag
                             b.history.mark_saved();
+                            b.disk_mtime = b.path.as_deref().and_then(orbit_core::save::modified_time);
                             b.modified = false;
                         }
                     }
@@ -1614,6 +1616,7 @@ impl App {
             {
                 // the *ai* answers buffer never holds work to lose
                 b.history.mark_saved();
+                b.disk_mtime = b.path.as_deref().and_then(orbit_core::save::modified_time);
                 b.modified = false;
             }
         }

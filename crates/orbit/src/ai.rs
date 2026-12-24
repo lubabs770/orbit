@@ -504,6 +504,7 @@ pub fn log(ed: &mut Editor, text: &str) {
     ed.apply_to_buffer(id, txn);
     let b = ed.buffers.get_mut(&id).expect("exists");
     b.history.mark_saved();
+    b.disk_mtime = b.path.as_deref().and_then(orbit_core::save::modified_time);
     b.modified = false;
 }
 

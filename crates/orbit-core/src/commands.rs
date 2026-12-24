@@ -322,14 +322,23 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
         e.insert_text(&s);
         Ok(())
     }),
-    ("file.save", "save file", |e, a| save(e, a)),
+    ("file.save", "save file", |e, a| save(e, a, false)),
+    (
+        "file.save_force",
+        "save even if the file changed on disk or is read-only",
+        |e, a| save(e, a, true),
+    ),
     ("file.quit", "close window / quit", |e, _| quit(e)),
     ("file.quit_force", "quit without saving", |e, _| {
         e.should_quit = true;
         Ok(())
     }),
     ("file.write_quit", "save and quit", |e, a| {
-        save(e, a)?;
+        save(e, a, false)?;
+        quit(e)
+    }),
+    ("file.write_quit_force", "save (even over changes on disk) and quit", |e, a| {
+        save(e, a, true)?;
         quit(e)
     }),
     ("file.open", "open file", |e, a| {
@@ -1181,41 +1190,58 @@ fn insert_delete(e: &mut Editor, forward: bool) -> R {
     Ok(())
 }
 
-fn save(e: &mut Editor, a: &Args) -> R {
-    if let Some(p) = a.first() {
-        let path = std::path::Path::new(p);
-        let abs = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map_err(|e| e.to_string())?
-                .join(path)
-        };
-        let buf = e.buffer_mut();
+fn save(e: &mut Editor, a: &Args, force: bool) -> R {
+    let target = match a.first() {
+        Some(p) => {
+            let path = std::path::Path::new(p);
+            Some(if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| e.to_string())?
+                    .join(path)
+            })
+        }
+        None => None,
+    };
+    let renamed = target.is_some() && target != e.buffer().path;
+    let path = target
+        .or_else(|| e.buffer().path.clone())
+        .ok_or("no file name: use :w <path>")?;
+    let shown = path.display().to_string();
+    if !force {
+        // Writing over a file another program changed since we read it.
+        let known = if renamed { None } else { e.buffer().disk_mtime };
+        if let (Some(known), Some(now)) = (known, crate::save::modified_time(&path)) {
+            if now != known {
+                return Err(format!(
+                    "{shown} changed on disk since it was opened (:w! to overwrite it)"
+                ));
+            }
+        }
+        crate::save::check_writable(&path).map_err(|err| format!("{shown}: {err}"))?;
+    }
+    if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("{shown} is a folder"));
+    }
+    let text = e.text().clone();
+    crate::save::atomic_write(&path, &text).map_err(|err| format!("{shown}: {err}"))?;
+    // Only a write that worked renames the buffer.
+    let buf = e.buffer_mut();
+    if buf.path.as_ref() != Some(&path) {
         if buf.syntax.is_none() {
-            buf.syntax = crate::syntax::LanguageId::detect(&abs, &buf.text)
+            buf.syntax = crate::syntax::LanguageId::detect(&path, &buf.text)
                 .and_then(|lang| crate::syntax::Syntax::new(lang, &buf.text));
         }
-        buf.path = Some(abs);
+        buf.path = Some(path.clone());
     }
-    let path = e
-        .buffer()
-        .path
-        .clone()
-        .ok_or("no file name: use :w <path>")?;
-    let text = e.text().clone();
-    crate::save::atomic_write(&path, &text).map_err(|err| format!("{}: {err}", path.display()))?;
-    let buf = e.buffer_mut();
+    buf.disk_mtime = crate::save::modified_time(&path);
     buf.history.mark_saved();
     buf.modified = false;
     let id = buf.id;
     e.events
         .push(crate::editor::EditorEvent::BufferSaved { buffer: id });
-    e.info(format!(
-        "written {} ({} bytes)",
-        path.display(),
-        text.len_bytes()
-    ));
+    e.info(format!("written {shown} ({} bytes)", text.len_bytes()));
     Ok(())
 }
 
