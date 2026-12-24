@@ -742,3 +742,19 @@ fn recalling_history_drops_the_old_completions() {
     feed(&mut ed, "<tab>");
     assert_eq!(ed.prompt.as_ref().unwrap().input, "3", "not the old list's next entry");
 }
+
+#[test]
+fn up_and_down_keep_the_screen_column() {
+    // 漢 is two cells wide: after `ll` the cursor is at screen column 4
+    let mut ed = editor("#[漢|]#漢漢x\nabcdefghi\n");
+    feed(&mut ed, "llj");
+    assert_eq!(state(&ed), "漢漢漢x\nabcd#[e|]#fghi\n");
+    // a tab is four columns wide
+    let mut ed = editor("\t#[x|]#\nabcdefgh\n");
+    feed(&mut ed, "j");
+    assert_eq!(state(&ed), "\tx\nabcd#[e|]#fgh\n");
+    // the column survives a short line in between
+    let mut ed = editor("abcde#[f|]#\nab\nabcdefgh\n");
+    feed(&mut ed, "jj");
+    assert_eq!(state(&ed), "abcdef\nab\nabcde#[f|]#gh\n");
+}

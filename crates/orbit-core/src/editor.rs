@@ -546,6 +546,9 @@ pub struct Editor {
     pub count: Option<usize>,
     /// A command waiting for the next typed character (`r`, `f`, `t`…).
     pub await_char: Option<String>,
+    /// The display column each cursor wants after `j`/`k`, and where those
+    /// cursors ended up: kept while they haven't moved since.
+    pub sticky_cols: Option<(Vec<usize>, Vec<usize>)>,
     pub prompt: Option<Prompt>,
     /// Completion list, hover or signature help at the cursor.
     pub popup: Option<crate::diagnostics::Popup>,
@@ -594,6 +597,7 @@ impl Editor {
             pending_keys: Vec::new(),
             count: None,
             await_char: None,
+            sticky_cols: None,
             prompt: None,
             events: Vec::new(),
             popup: None,

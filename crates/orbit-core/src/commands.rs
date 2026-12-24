@@ -21,14 +21,8 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
     ("move.right", "move right", |e, _| {
         motion(e, |t, r, n, x| movement::move_horizontal(t, r, true, n, x))
     }),
-    ("move.up", "move up", |e, _| {
-        motion(e, |t, r, n, x| movement::move_vertical(t, r, false, n, x))?;
-        step_over_folds(e, false)
-    }),
-    ("move.down", "move down", |e, _| {
-        motion(e, |t, r, n, x| movement::move_vertical(t, r, true, n, x))?;
-        step_over_folds(e, true)
-    }),
+    ("move.up", "move up", |e, _| vertical(e, false)),
+    ("move.down", "move down", |e, _| vertical(e, true)),
     ("fold.create", "fold the selected lines", |e, _| {
         let t = e.text().clone();
         let ranges: Vec<_> = e.selection().iter().copied().collect();
@@ -542,19 +536,54 @@ fn motion(e: &mut Editor, f: impl Fn(RopeSlice, Range, usize, bool) -> Range) ->
     Ok(())
 }
 
+/// `j`/`k`: each cursor keeps its display column, and remembers it across
+/// shorter lines while `j`/`k` are pressed in a row.
+fn vertical(e: &mut Editor, down: bool) -> R {
+    let n = e.take_count();
+    let extend = e.mode == Mode::Select;
+    let tab = e.options.tab_width.max(1) as usize;
+    let t = e.text().clone();
+    let t = t.slice(..);
+    let sel = e.selection().clone();
+    let cursors: Vec<usize> = sel.ranges().iter().map(|r| r.cursor(t)).collect();
+    let cols = match &e.sticky_cols {
+        Some((at, cols)) if *at == cursors => cols.clone(),
+        _ => cursors
+            .iter()
+            .map(|&c| movement::display_col(t, c, tab))
+            .collect(),
+    };
+    let ranges = sel
+        .ranges()
+        .iter()
+        .zip(&cols)
+        .map(|(r, &c)| movement::move_vertical(t, *r, down, n, extend, c, tab))
+        .collect();
+    e.set_selection(Selection::new(ranges, sel.primary_index()));
+    step_over_folds(e, down, &cols)?;
+    let t = e.text().slice(..);
+    let at = e.selection().ranges().iter().map(|r| r.cursor(t)).collect();
+    e.sticky_cols = Some((at, cols));
+    Ok(())
+}
+
 /// After moving up or down: a cursor inside a closed fold keeps going, so
 /// a fold counts as one line.
-fn step_over_folds(e: &mut Editor, down: bool) -> R {
+fn step_over_folds(e: &mut Editor, down: bool, cols: &[usize]) -> R {
     if e.buffer().folds.is_empty() {
         return Ok(());
     }
     let extend = e.mode == Mode::Select;
+    let tab = e.options.tab_width.max(1) as usize;
     let t = e.text().clone();
     let spans = e.buffer().closed_spans();
+    let mut i = 0;
     let s = e.selection().transform(|mut r| {
+        let col = cols.get(i).copied().unwrap_or(0);
+        i += 1;
         let line = |r: Range| t.char_to_line(r.cursor(t.slice(..)));
         while crate::fold::shown(&spans, line(r)) != line(r) {
-            let next = movement::move_vertical(t.slice(..), r, down, 1, extend);
+            let next = movement::move_vertical(t.slice(..), r, down, 1, extend, col, tab);
             if line(next) == line(r) {
                 break;
             }
