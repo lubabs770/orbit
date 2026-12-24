@@ -447,13 +447,9 @@ fn preview_gets_every_selected_line_primary_first() {
     .unwrap();
     feed(&a, "jxx<space><space>"); // a.txt and b.txt
     let seen: Vec<String> = a.rt.lua.load("seen").eval().unwrap();
-    assert_eq!(
-        seen,
-        vec![
-            d.join("a.txt").display().to_string(),
-            d.join("b.txt").display().to_string()
-        ]
-    );
+    // compared as paths: Windows takes `dir/a.txt` as well as `dir\a.txt`
+    let seen: Vec<PathBuf> = seen.iter().map(PathBuf::from).collect();
+    assert_eq!(seen, vec![d.join("a.txt"), d.join("b.txt")]);
 }
 
 #[test]
