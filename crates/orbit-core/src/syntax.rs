@@ -464,6 +464,10 @@ impl Syntax {
                 .into_iter()
         };
         let mut out: Vec<(ByteRange<usize>, &'static str, usize)> = Vec::new();
+        // range -> its entry in `out`, so each capture is O(1), not a scan
+        // (a minified one-line file has tens of thousands of captures)
+        let mut at: std::collections::HashMap<(usize, usize), usize> =
+            std::collections::HashMap::new();
         let mut caps = cursor.captures(query, self.tree.root_node(), text);
         while let Some((m, idx)) = caps.next() {
             let cap = m.captures()[*idx];
@@ -472,12 +476,25 @@ impl Syntax {
             if name.starts_with('_') {
                 continue;
             }
-            match out.iter().find(|(r, _, _)| *r == range) {
-                Some((_, _, pattern)) if *pattern <= m.pattern_index => continue,
-                _ => {}
+            match at.get(&(range.start, range.end)) {
+                // The earliest pattern wins, except that the catch-all
+                // `(identifier) @variable` many grammars list first never
+                // beats a specific capture (@function, @constant...).
+                Some(&i) => {
+                    let (_, old, pattern) = out[i];
+                    let generic = |n: &str| n == "variable";
+                    if (pattern <= m.pattern_index || generic(name))
+                        && !(generic(old) && !generic(name))
+                    {
+                        continue;
+                    }
+                    out[i] = (range, name, m.pattern_index);
+                }
+                None => {
+                    at.insert((range.start, range.end), out.len());
+                    out.push((range, name, m.pattern_index));
+                }
             }
-            out.retain(|(r, _, _)| *r != range);
-            out.push((range, name, m.pattern_index));
         }
         if self.lang == LanguageId::Markdown {
             // inline spans sort after block spans at the same range, so they win
@@ -555,6 +572,32 @@ mod tests {
             LanguageId::detect(Path::new("script"), &t),
             Some(LanguageId::Python)
         );
+    }
+
+    #[test]
+    fn specific_captures_beat_the_catch_all_variable() {
+        let src = "int main(void) { printf(\"%d\", 42); return 0; }\n";
+        let text = Rope::from_str(src);
+        let syn = Syntax::new(LanguageId::C, &text).unwrap();
+        let hl = syn.highlights(&text, 0..text.len_bytes());
+        let at = |needle: &str| {
+            let i = src.find(needle).unwrap();
+            hl.iter()
+                .filter(|(r, _)| r.contains(&i))
+                .map(|(_, n)| *n)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            at("main").iter().any(|n| n.starts_with("function")),
+            "{:?}",
+            at("main")
+        );
+        assert!(
+            at("printf").iter().any(|n| n.starts_with("function")),
+            "{:?}",
+            at("printf")
+        );
+        assert!(!at("42").is_empty(), "numbers are captured");
     }
 
     #[test]

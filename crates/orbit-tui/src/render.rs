@@ -617,7 +617,8 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
     }
     let last_line = last_line.min(t.len_lines());
     let byte_range = t.line_to_byte(first_line)..t.line_to_byte(last_line);
-    // ponytail: linear scan of spans per char; an interval index if large files feel slow
+    // ponytail: linear scan of spans per drawn cell; an interval index if
+    // a huge visible region ever feels slow
     let spans = b
         .syntax
         .as_ref()
@@ -753,8 +754,10 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             if row_here >= r.height {
                 break;
             }
-            let st = style_at(c, byte);
             if let Some((sx, sy)) = draw_at(x, row_here) {
+                // styled only when drawn: a long line's hidden part costs
+                // nothing (style_at scans the highlight spans)
+                let st = style_at(c, byte);
                 if g == "\t" {
                     for i in 0..w {
                         if let Some((px, py)) = draw_at(x + i, row_here) {
@@ -774,6 +777,9 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             x += w;
             c += n_chars;
             byte += g.len();
+            if !opts.soft_wrap && x > v.scroll.1 + tw as usize {
+                break; // the rest of the line is off the right edge
+            }
         }
         // a cursor on the line ending (or at EOF) shows as a cell after the text
         let eol = line_end_char;
