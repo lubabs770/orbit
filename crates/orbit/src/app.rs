@@ -43,6 +43,7 @@ pub struct App {
     pub agents: Rc<RefCell<crate::agent::Agents>>,
     /// When to ask for ghost text, after typing stops (`orbit.ai.ghost`).
     ghost_due: std::cell::Cell<Option<std::time::Instant>>,
+    keys: RefCell<crate::keylog::KeyLog>,
 }
 
 const HOST_COMMANDS: &[(&str, &str)] = &[
@@ -188,6 +189,7 @@ impl App {
             adapters,
             agents,
             ghost_due: Default::default(),
+            keys: Default::default(),
         };
         let theme = app.rt.editor.borrow().options.theme.clone();
         if let Err(e) = app.set_theme(&theme) {
@@ -227,8 +229,40 @@ impl App {
     }
 
     pub fn handle_key(&self, key: Key) {
+        self.log_key(&key);
+        let before = self.rt.editor.borrow().prompt.is_some();
         self.route_key(key);
+        if !before && key == Key::char(':') && self.rt.editor.borrow().prompt.is_some() {
+            self.keys.borrow_mut().join_next();
+        }
         self.sync_terminals();
+    }
+
+    /// Notes a key for the overlay, before it changes what's on screen.
+    fn log_key(&self, key: &Key) {
+        use crate::keylog::As;
+        let ed = self.rt.editor.borrow();
+        if !ed.options.show_keys {
+            return;
+        }
+        let kind = ed.buffer().kind.as_deref();
+        let how = if self.host.borrow().picker.is_some() || ed.prompt.is_some() {
+            As::Text
+        } else if ed.mode != orbit_core::Mode::Insert {
+            As::Command
+        } else if matches!(kind, Some("terminal" | "process")) {
+            As::Private // `sudo` may be asking
+        } else {
+            As::Text
+        };
+        let now = std::time::Instant::now();
+        self.keys.borrow_mut().push(key, how, now);
+    }
+
+    /// The keys overlay's text, when it's on and there is some.
+    pub fn key_label(&self) -> Option<String> {
+        let on = self.rt.editor.borrow().options.show_keys;
+        on.then(|| self.keys.borrow().label()).flatten()
     }
 
     /// Terminals' screens and text follow the mode and the focus.
@@ -364,13 +398,16 @@ impl App {
         true
     }
 
-    /// When the run loop should call [`App::tick`] (ghost text is due).
+    /// When the run loop should call [`App::tick`] (ghost
+    /// text is due, the keys overlay goes away).
     pub fn next_tick(&self) -> Option<std::time::Instant> {
-        self.ghost_due.get()
+        let keys = self.keys.borrow().until();
+        [self.ghost_due.get(), keys].into_iter().flatten().min()
     }
 
     /// Asks for ghost text once typing has paused long enough.
     pub fn tick(&self, now: std::time::Instant) {
+        self.keys.borrow_mut().expire(now);
         if self.ghost_due.get().is_some_and(|d| now >= d) {
             self.ghost_due.set(None);
             let _ = crate::shell::ai_ghost(&self.rt, &self.shell, false);

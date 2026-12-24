@@ -747,7 +747,7 @@ fn answer_color(i: usize, ed: &Editor, palette: Option<TermPalette>) -> Option<(
 
 /// Without the kitty protocol, `Ctrl-\` arrives as `Ctrl-4` (and `]`, `^`,
 /// `_` as 5, 6, 7): the same byte.
-fn control_name(c: char) -> char {
+pub(crate) fn control_name(c: char) -> char {
     match c {
         '4' => '\\',
         '5' => ']',

@@ -20,7 +20,7 @@ use orbit_tui::ratatui::crossterm::terminal::{
 use orbit_tui::ratatui::crossterm::{cursor, execute};
 use orbit_tui::ratatui::Terminal;
 use orbit_tui::render::DrawInfo;
-use orbit_tui::{draw, Frame, Trail};
+use orbit_tui::{draw, draw_keys, Frame, Trail};
 
 use crate::app::{App, AppOptions};
 use crate::rpc::{default_endpoint, Server};
@@ -243,6 +243,7 @@ fn main_loop(app: &App) -> Result<(), String> {
         if dirty {
             let now = Instant::now();
             let picker = app.picker_view();
+            let keys = app.key_label();
             let which_key = {
                 let ed = app.rt.editor.borrow();
                 let delay = Duration::from_millis(ed.options.which_key_delay_ms);
@@ -280,6 +281,9 @@ fn main_loop(app: &App) -> Result<(), String> {
                 .draw(|f| {
                     let area = f.area();
                     info = draw(f.buffer_mut(), area, &frame);
+                    if let Some(keys) = &keys {
+                        draw_keys(f.buffer_mut(), &info, &ed, keys);
+                    }
                 })
                 .map_err(|e| e.to_string())?;
             let rect = |r: orbit_tui::ratatui::layout::Rect| orbit_core::Rect {
@@ -316,6 +320,7 @@ fn main_loop(app: &App) -> Result<(), String> {
                 Ok(m) => Some(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     app.tick(Instant::now());
+                    dirty = true; // the keys overlay may be gone
                     None
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),

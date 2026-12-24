@@ -284,6 +284,7 @@ const EX_WORDS: &[&str] = &[
     "cd",
     "term",
     "proc",
+    "show-keys",
     "process-kill",
     "repl-attach",
     "branches",
@@ -437,6 +438,8 @@ pub struct Options {
     pub panel_max_height: u16,
     /// Where command output and process buffers open: "below" or "right".
     pub output_split: String,
+    /// Show the keys being pressed, for demos and screencasts.
+    pub show_keys: bool,
     /// The key that leaves a terminal for normal mode; every other key
     /// goes to the program.
     pub terminal_escape: String,
@@ -485,6 +488,7 @@ impl Default for Options {
             which_key_delay_ms: 400,
             panel_max_height: 12,
             output_split: "below".into(),
+            show_keys: false,
             terminal_escape: "<C-\\>".into(),
             zoxide: true,
             line_numbers: LineNumbers::Absolute,
@@ -1379,6 +1383,7 @@ impl Editor {
             "branches" => "git.branches",
             "runbook-all" => "runbook.run_all",
             "jobs" => "shell.jobs",
+            "show-keys" => "keys.toggle",
             "health" | "checkhealth" => "health",
             "format" | "fmt" => "lsp.format",
             "blame" => "git.blame",

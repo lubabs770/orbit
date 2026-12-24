@@ -44,6 +44,8 @@ pub struct DrawInfo {
     pub views: Vec<(ViewId, Rect, (usize, usize))>,
     /// Screen cell of the focused view's primary cursor.
     pub cursor: Option<(u16, u16)>,
+    /// Where the windows are: above the which-key panel and statusline.
+    pub windows: Rect,
 }
 
 fn color(c: theme::Color) -> Color {
@@ -181,9 +183,14 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
         w: edit.width,
         h: edit.height,
     };
-    let mut info = DrawInfo::default();
+    let mut info = DrawInfo {
+        windows: edit,
+        ..Default::default()
+    };
     let placed: Vec<Placed> = ed.layout.compute(core_rect);
     let sep = base.patch(style(th.get("ui.window")));
+    let tiled: Vec<_> = placed.iter().filter(|p| !p.floating).collect();
+    draw_dividers(buf, edit, &tiled, sep);
     for p in &placed {
         let r = Rect::new(p.rect.x, p.rect.y, p.rect.w, p.rect.h);
         let inner = if p.floating {
@@ -197,13 +204,6 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
                 r.height.saturating_sub(2),
             )
         } else {
-            // separator column to the right of a vertical split
-            let right = r.x + r.width;
-            if right < edit.x + edit.width {
-                for y in r.y..r.y + r.height {
-                    put(buf, right, y, "│", sep);
-                }
-            }
             r
         };
         draw_view(buf, inner, ed, p.view, base, &mut info);
@@ -226,6 +226,77 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
         }
     }
     info
+}
+
+/// Lines between side-by-side and stacked windows, joined where they meet.
+fn draw_dividers(buf: &mut Buffer, edit: Rect, tiled: &[&Placed], st: Style) {
+    let mut cells = std::collections::HashSet::new();
+    for p in tiled {
+        let (right, bottom) = (p.rect.x + p.rect.w, p.rect.y + p.rect.h);
+        let beside = right < edit.x + edit.width;
+        let below = bottom < edit.y + edit.height;
+        if beside {
+            cells.extend((p.rect.y..bottom).map(|y| (right, y)));
+        }
+        if below {
+            cells.extend((p.rect.x..right).map(|x| (x, bottom)));
+        }
+        if beside && below {
+            cells.insert((right, bottom));
+        }
+    }
+    let has = |x: Option<u16>, y: Option<u16>| x.zip(y).is_some_and(|c| cells.contains(&c));
+    for &(x, y) in &cells {
+        let up = has(Some(x), y.checked_sub(1));
+        let down = has(Some(x), Some(y + 1));
+        let left = has(x.checked_sub(1), Some(y));
+        let right = has(Some(x + 1), Some(y));
+        let line = match (up, down, left, right) {
+            (true, true, true, true) => "┼",
+            (true, true, false, true) => "├",
+            (true, true, true, false) => "┤",
+            (false, true, true, true) => "┬",
+            (true, false, true, true) => "┴",
+            (_, _, false, false) => "│",
+            _ => "─",
+        };
+        put(buf, x, y, line, st);
+    }
+}
+
+/// The keys overlay: bottom right, one column in, above the statusline (and
+/// the which-key panel), and out of the way of the text you're on.
+pub fn draw_keys(buf: &mut Buffer, info: &DrawInfo, ed: &Editor, keys: &str) {
+    let area = info.windows;
+    let label = format!(" {keys} ");
+    let w = label.width() as u16;
+    if area.height < 2 || w + 2 > area.width {
+        return;
+    }
+    let x = area.x + area.width - 1 - w;
+    // a terminal's cursor isn't in `info.cursor` (it leaves no trail)
+    let in_terminal = || {
+        let (_, r, _) = info.views.iter().find(|(v, ..)| *v == ed.focus)?;
+        let (_, y) = ed.buffer().screen.as_ref()?.cursor?;
+        Some(r.y + y as u16)
+    };
+    let row = info.cursor.map(|(_, y)| y).or_else(in_terminal);
+    let last = area.y + area.height - 1;
+    let y = if row == Some(last) { last - 1 } else { last };
+    // a background that stands out from the text and the statusline below
+    let th = &ed.theme;
+    let bar = style(th.get("ui.statusline"));
+    let own = match th.background {
+        Background::Terminal => None,
+        Background::Color(c) => Some(color(c)),
+    };
+    let st = ["ui.popup", "ui.menu", "ui.selection"]
+        .iter()
+        .map(|s| style(th.get(s)))
+        .find(|s| s.bg.is_some() && s.bg != bar.bg && s.bg != own)
+        .unwrap_or(bar.add_modifier(Modifier::REVERSED));
+    let st = style(th.get("ui.text")).patch(st);
+    text(buf, x, y, x + w, &label, st);
 }
 
 /// Underline in the diagnostic's colour (Helix: `diagnostic.error`, else
@@ -916,6 +987,57 @@ mod tests {
         let r = rows(&render(&ed, 21, 3, None));
         assert_eq!(r[0].matches("abc").count(), 2, "{:?}", r[0]);
         assert!(r[0].contains('│'), "{:?}", r[0]);
+    }
+
+    #[test]
+    fn dividers_between_stacked_windows_join_the_vertical_one() {
+        let mut ed = editor("#[a|]#bc");
+        ed.run_native("window.split_v", &vec![]).unwrap();
+        ed.run_native("window.split_h", &vec![]).unwrap();
+        let r = rows(&render(&ed, 21, 8, None));
+        assert_eq!(r.iter().filter(|r| r.contains("├──")).count(), 1, "{r:?}");
+        assert_eq!(r.iter().filter(|r| r.contains('│')).count(), 6, "{r:?}");
+        // and a vertical one that ends on a horizontal one
+        let mut ed = editor("#[a|]#bc");
+        ed.run_native("window.split_h", &vec![]).unwrap();
+        ed.run_native("window.split_v", &vec![]).unwrap();
+        let r = rows(&render(&ed, 21, 8, None));
+        assert_eq!(r.iter().filter(|r| r.contains("─┬─")).count(), 1, "{r:?}");
+    }
+
+    #[test]
+    fn keys_overlay_sits_above_the_statusline_off_the_cursor_line() {
+        let ed = editor("one\ntwo\n#[t|]#hree");
+        let show = |h: u16| {
+            let area = Rect::new(0, 0, 30, h);
+            let mut buf = Buffer::empty(area);
+            let f = Frame {
+                editor: &ed,
+                statusline: (vec![], vec![]),
+                which_key: None,
+                picker: None,
+                trail: None,
+                now: Instant::now(),
+            };
+            let info = draw(&mut buf, area, &f);
+            draw_keys(&mut buf, &info, &ed, "space  f");
+            let st: Vec<_> = (0..h)
+                .map(|y| {
+                    let s = buf.cell((22, y)).unwrap().style();
+                    (s.bg, s.add_modifier)
+                })
+                .collect();
+            (rows(&buf), st)
+        };
+        let (r, st) = show(6);
+        assert_eq!(&r[4][19..], " space  f  ", "{r:?}");
+        assert_ne!(st[4], st[5], "not the statusline's colours");
+        // the cursor is on the last row: one higher
+        let (r, _) = show(4);
+        assert!(
+            r[1].contains("space  f") && !r[2].contains("space"),
+            "{r:?}"
+        );
     }
 
     #[test]

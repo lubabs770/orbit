@@ -181,6 +181,12 @@ Markdown, including code blocks inside Markdown.
 
 ## 9. Configuration
 
+**Recording a demo?** `:show-keys` (or `orbit.option.set("show_keys",
+true)`) shows the keys you press in a small label at the bottom right for a
+second. What you type into a terminal or process buffer is left out, since
+it may be a password; `enter`, `ctrl-c` and the like still show. Text typed
+anywhere else, the `:` prompt included, does show.
+
 Config is Lua, in `~/.config/orbit/init.lua` (`$XDG_CONFIG_HOME/orbit`,
 `%APPDATA%\orbit` on Windows).
 

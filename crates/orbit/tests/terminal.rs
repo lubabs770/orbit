@@ -270,6 +270,18 @@ mod unix {
     }
 
     #[test]
+    fn the_keys_overlay_leaves_out_what_you_type_here() {
+        let a = app();
+        feed(&a, ":show-keys<ret>:ab<esc>");
+        assert_eq!(a.key_label().unwrap(), ":ab  esc");
+        open(&a, "cat");
+        feed(&a, "secret<ret><C-\\>");
+        assert_eq!(a.key_label().unwrap(), ":ab  esc  enter  ctrl-\\");
+        feed(&a, ":show-keys<ret>");
+        assert_eq!(a.key_label(), None);
+    }
+
+    #[test]
     fn a_terminal_elsewhere_stays_live() {
         let a = app();
         open(&a, "read x; echo got $x; cat");

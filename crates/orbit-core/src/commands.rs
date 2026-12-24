@@ -293,6 +293,14 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
         e.set_mode(Mode::Normal);
         Ok(())
     }),
+    (
+        "keys.toggle",
+        "show the keys you press, for demos (show_keys)",
+        |e, _| {
+            e.options.show_keys = !e.options.show_keys;
+            Ok(())
+        },
+    ),
     ("mode.select", "toggle select mode", |e, _| {
         let m = if e.mode == Mode::Select {
             Mode::Normal
