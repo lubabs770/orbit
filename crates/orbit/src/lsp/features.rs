@@ -1518,6 +1518,22 @@ fn diagnostics_picker(
 
 // ----------------------------------------------------------------- health
 
+/// rustup puts a stub for every tool in `~/.cargo/bin`, installed or not:
+/// the component's name when the stub has nothing behind it.
+fn rustup_stub_missing(path: &std::path::Path) -> Option<String> {
+    let name = path.file_stem()?.to_str()?.to_string();
+    if !path.parent()?.ends_with(".cargo/bin") || which("rustup").is_none() {
+        return None;
+    }
+    let ok = std::process::Command::new("rustup")
+        .args(["which", &name])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    (!ok).then_some(name)
+}
+
 /// What's installed, per language: servers, formatter, linter.
 pub fn health(rt: &Runtime) -> String {
     let mut out = String::from("Orbit health: language servers, formatters, linters\n");
@@ -1529,8 +1545,17 @@ pub fn health(rt: &Runtime) -> String {
         out.push_str(&format!("{lang} ({})\n", exts.join(", ")));
         for s in &servers {
             let found = s.cmd.first().and_then(|c| which(c));
-            out.push_str(&format!("  {} server {}", mark(found.is_some()), s.name));
+            let stub = found.as_ref().and_then(|p| rustup_stub_missing(p));
+            out.push_str(&format!(
+                "  {} server {}",
+                mark(found.is_some() && stub.is_none()),
+                s.name
+            ));
             match found {
+                Some(_) if stub.is_some() => out.push_str(&format!(
+                    "  only rustup's stub: rustup component add {}\n",
+                    stub.unwrap_or_default()
+                )),
                 Some(p) => out.push_str(&format!("  {}\n", p.display())),
                 None if !s.install.is_empty() => {
                     out.push_str(&format!("  install: {}\n", s.install))
