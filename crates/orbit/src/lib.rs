@@ -21,6 +21,7 @@ pub mod recovery;
 pub mod rpc;
 pub mod run;
 pub mod shell;
+pub mod ssh;
 pub mod terminal;
 pub mod zoxide;
 

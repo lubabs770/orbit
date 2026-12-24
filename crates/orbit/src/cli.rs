@@ -14,12 +14,15 @@ pub struct Cli {
     pub ctl: Option<Vec<String>>,
     /// `orbit mcp ...` arguments.
     pub mcp: Option<Vec<String>>,
+    /// `orbit ssh ...` arguments.
+    pub ssh: Option<Vec<String>>,
 }
 
 pub const HELP: &str = "usage:
   orbit [--clean] [FILES..]   edit files (--clean skips your config)
   orbit ctl <...>             talk to a running orbit (orbit ctl --help)
   orbit mcp [--no-shell]      an MCP server for agents, driving the running orbit
+  orbit ssh HOST [PATH]       orbit on another machine (installs it there if asked)
   orbit --health              which language servers and formatters are installed
   orbit --version | --help";
 
@@ -31,6 +34,10 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
     }
     if args.first().map(String::as_str) == Some("mcp") {
         cli.mcp = Some(args[1..].to_vec());
+        return Ok(cli);
+    }
+    if args.first().map(String::as_str) == Some("ssh") {
+        cli.ssh = Some(args[1..].to_vec());
         return Ok(cli);
     }
     let mut only_files = false;
