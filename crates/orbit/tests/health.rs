@@ -35,8 +35,17 @@ fn health_names_keys_bound_to_unknown_commands_or_modes() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Q (normal) runs unknown command \"no.such.command\""), "{text}");
-    assert!(text.contains("j is bound in unknown mode \"nromal\""), "{text}");
-    assert!(!text.contains("later.defined"), "defined after binding is fine: {text}");
+    assert!(
+        text.contains("Q (normal) runs unknown command \"no.such.command\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("j is bound in unknown mode \"nromal\""),
+        "{text}"
+    );
+    assert!(
+        !text.contains("later.defined"),
+        "defined after binding is fine: {text}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

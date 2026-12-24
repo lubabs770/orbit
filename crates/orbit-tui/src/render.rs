@@ -342,7 +342,10 @@ fn draw_tabs(buf: &mut Buffer, r: Rect, ed: &orbit_core::Editor, base: Style) {
         th.try_get("ui.bufferline.background")
             .unwrap_or(th.get("ui.statusline")),
     ));
-    let tab = base.patch(style(th.try_get("ui.bufferline").unwrap_or(th.get("ui.statusline"))));
+    let tab = base.patch(style(
+        th.try_get("ui.bufferline")
+            .unwrap_or(th.get("ui.statusline")),
+    ));
     let active = base.patch(style(
         th.try_get("ui.bufferline.active")
             .unwrap_or(th.get("ui.statusline")),
@@ -359,7 +362,11 @@ fn draw_tabs(buf: &mut Buffer, r: Rect, ed: &orbit_core::Editor, base: Style) {
         .values()
         .map(|b| {
             let name = b.title.clone().unwrap_or_else(|| b.name());
-            let name = name.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&name).to_string();
+            let name = name
+                .rsplit(['/', '\\'])
+                .find(|s| !s.is_empty())
+                .unwrap_or(&name)
+                .to_string();
             let dirty = if b.unsaved() { " [+]" } else { "" };
             (format!(" {name}{dirty} "), b.id == cur)
         })
@@ -1406,9 +1413,17 @@ mod tests {
         };
         let area = buf.area;
         let info = draw(&mut buf, area, &f);
-        let row = |y: u16| (0..40).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+        let row = |y: u16| {
+            (0..40)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+        };
         assert!(row(0).contains("second"), "{}", row(0));
-        assert!(row(1).contains("aaa"), "text starts below the tabs: {}", row(1));
+        assert!(
+            row(1).contains("aaa"),
+            "text starts below the tabs: {}",
+            row(1)
+        );
         assert_eq!(info.windows.y, 1);
     }
 

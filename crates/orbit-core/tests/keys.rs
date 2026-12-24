@@ -740,7 +740,11 @@ fn recalling_history_drops_the_old_completions() {
     assert_eq!(p.input, "3");
     assert!(p.matches.is_empty());
     feed(&mut ed, "<tab>");
-    assert_eq!(ed.prompt.as_ref().unwrap().input, "3", "not the old list's next entry");
+    assert_eq!(
+        ed.prompt.as_ref().unwrap().input,
+        "3",
+        "not the old list's next entry"
+    );
 }
 
 #[test]
@@ -767,8 +771,16 @@ fn undo_puts_a_fold_back_where_it_was() {
     assert_eq!(ed.buffer().fold_lines(), vec![(2, 6, true)]);
     feed(&mut ed, ":3<ret>xd");
     feed(&mut ed, "u");
-    assert_eq!(ed.buffer().fold_lines(), vec![(2, 6, true)], "back on line 3");
+    assert_eq!(
+        ed.buffer().fold_lines(),
+        vec![(2, 6, true)],
+        "back on line 3"
+    );
     feed(&mut ed, "U");
     feed(&mut ed, "u");
-    assert_eq!(ed.buffer().fold_lines(), vec![(2, 6, true)], "after redo and undo again");
+    assert_eq!(
+        ed.buffer().fold_lines(),
+        vec![(2, 6, true)],
+        "after redo and undo again"
+    );
 }

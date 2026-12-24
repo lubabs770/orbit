@@ -195,7 +195,9 @@ impl App {
                     if !ed.mode_exists(&mode) {
                         Some(format!("keymap: {keys} is bound in unknown mode {mode:?}"))
                     } else if ed.commands.get(&cmd).is_none() {
-                        Some(format!("keymap: {keys} ({mode}) runs unknown command {cmd:?}"))
+                        Some(format!(
+                            "keymap: {keys} ({mode}) runs unknown command {cmd:?}"
+                        ))
                     } else {
                         None
                     }
