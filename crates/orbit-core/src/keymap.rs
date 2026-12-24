@@ -189,16 +189,22 @@ impl Keymaps {
 
     /// Removes a binding; returns whether one existed.
     pub fn remove(&mut self, mode: &str, keys: &[Key]) -> bool {
-        let Some(mut node) = self.modes.get_mut(mode) else {
-            return false;
-        };
-        for k in keys {
-            match node.children.get_mut(k) {
-                Some(n) => node = n,
-                None => return false,
+        /// Takes the command at `keys` and drops nodes left empty, so a
+        /// deleted `zf` stops making `z` a prefix.
+        fn take(node: &mut Node, keys: &[Key]) -> bool {
+            let Some((k, rest)) = keys.split_first() else {
+                return node.command.take().is_some();
+            };
+            let Some(child) = node.children.get_mut(k) else {
+                return false;
+            };
+            let removed = take(child, rest);
+            if child.command.is_none() && child.children.is_empty() {
+                node.children.remove(k);
             }
+            removed
         }
-        node.command.take().is_some()
+        self.modes.get_mut(mode).is_some_and(|n| take(n, keys))
     }
 
     /// Names a prefix group (shown by which-key), e.g. `<space>w` → "window".
@@ -264,6 +270,21 @@ impl Keymaps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_every_binding_under_a_prefix_frees_the_prefix() {
+        let mut km = Keymaps::default();
+        let k = |s: &str| Key::parse_seq(s).unwrap();
+        km.set("normal", &k("zf"), "fold.create");
+        km.set("normal", &k("zo"), "fold.open");
+        assert!(km.remove("normal", &k("zf")));
+        assert!(km.remove("normal", &k("zo")));
+        km.set("normal", &k("z"), "move.down");
+        assert_eq!(
+            km.lookup("normal", &k("z"), |c| c.into()),
+            Lookup::Matched("move.down".into())
+        );
+    }
 
     #[test]
     fn parses_notation() {
