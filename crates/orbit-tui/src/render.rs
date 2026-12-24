@@ -326,6 +326,33 @@ fn diag_style(th: &Theme, sev: orbit_core::diagnostics::Severity) -> Style {
 }
 
 /// The popup below the cursor (or above it), kept inside `edit`.
+/// `line` broken at spaces into rows of at most `width` columns; a word
+/// longer than a row is broken inside.
+fn wrap(line: &str, width: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for word in line.split(' ') {
+        let row = rows.last_mut().unwrap();
+        let room = width.saturating_sub(row.width());
+        if !row.is_empty() && word.width() + 1 <= room {
+            row.push(' ');
+            row.push_str(word);
+            continue;
+        }
+        if !row.is_empty() {
+            rows.push(String::new());
+        }
+        for g in word.graphemes(true) {
+            let row = rows.last_mut().unwrap();
+            if row.width() + g.width() > width && !row.is_empty() {
+                rows.push(g.to_string());
+            } else {
+                row.push_str(g);
+            }
+        }
+    }
+    rows
+}
+
 fn draw_popup(
     buf: &mut Buffer,
     edit: Rect,
@@ -342,10 +369,24 @@ fn draw_popup(
         th.try_get("ui.menu.selected")
             .unwrap_or(th.get("ui.selection")),
     ));
-    let max_h: u16 = 10;
+    let menu = p.selected.is_some();
+    let max_h: u16 = if menu { 10 } else { 20 };
     let w = (p.lines.iter().map(|l| l.width()).max().unwrap_or(1) as u16 + 2)
         .min(edit.width.saturating_sub(2).max(4))
-        .min(60);
+        .min(if menu { 60 } else { 80 });
+    // messages and docs wrap to the popup instead of being cut off; a
+    // menu keeps one row per item
+    let wrapped: Vec<String>;
+    let lines: &[String] = if menu {
+        &p.lines
+    } else {
+        wrapped = p
+            .lines
+            .iter()
+            .flat_map(|l| wrap(l, w.saturating_sub(2).max(1) as usize))
+            .collect();
+        &wrapped
+    };
     let below = edit.y + edit.height - cy.saturating_add(1);
     let above_room = cy.saturating_sub(edit.y);
     let up = if p.above {
@@ -354,14 +395,14 @@ fn draw_popup(
         below < 3 && above_room > below
     };
     let room = if up { above_room } else { below };
-    let h = (p.lines.len() as u16).min(max_h).min(room);
+    let h = (lines.len() as u16).min(max_h).min(room);
     if h == 0 {
         return;
     }
     let y = if up { cy - h } else { cy + 1 };
     let x = cx.min(edit.x + edit.width - w);
     let first = p.selected.map_or(0, |s| s.saturating_sub(h as usize - 1));
-    for (i, line) in p.lines.iter().skip(first).take(h as usize).enumerate() {
+    for (i, line) in lines.iter().skip(first).take(h as usize).enumerate() {
         let row = y + i as u16;
         let rs = if p.selected == Some(first + i) {
             sel
@@ -1213,6 +1254,13 @@ mod tests {
             buf.cell((gutter + 2, 0)).unwrap().bg,
             Color::Rgb(0x33, 0x33, 0x33)
         );
+    }
+
+    #[test]
+    fn popup_text_wraps_instead_of_being_cut() {
+        assert_eq!(wrap("aa bb cc", 5), vec!["aa bb", "cc"]);
+        assert_eq!(wrap("abcdefgh", 3), vec!["abc", "def", "gh"]);
+        assert_eq!(wrap("", 3), vec![""]);
     }
 
     #[test]
