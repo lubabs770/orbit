@@ -530,6 +530,9 @@ pub struct Editor {
     pub views: BTreeMap<ViewId, View>,
     pub layout: Layout,
     pub focus: ViewId,
+    /// Windows focused before, newest last: closing one goes back to
+    /// where you were, not to whichever window is last in the layout.
+    pub focus_history: Vec<ViewId>,
     pub mode: Mode,
     pub registers: HashMap<char, Vec<String>>,
     pub commands: CommandRegistry,
@@ -578,6 +581,7 @@ impl Editor {
             views: BTreeMap::new(),
             layout: Layout::new(0),
             focus: 0,
+            focus_history: Vec::new(),
             mode: Mode::Normal,
             registers: HashMap::new(),
             commands: CommandRegistry::default(),
@@ -1005,6 +1009,10 @@ impl Editor {
     /// Restores selection invariants on every view; call after each command.
     /// A cursor that ended up inside a closed fold opens it.
     pub fn finish_command(&mut self) {
+        if self.focus_history.last() != Some(&self.focus) {
+            self.focus_history.retain(|v| *v != self.focus);
+            self.focus_history.push(self.focus);
+        }
         let insert = self.mode == Mode::Insert;
         let focus = self.focus;
         for (id, v) in self.views.iter_mut() {
@@ -1590,7 +1598,13 @@ impl Editor {
             return Err("can't close the last window".into());
         }
         self.views.remove(&id);
-        self.focus = *self.layout.views().last().expect("a view remains");
+        let tiled = self.layout.views();
+        self.focus_history.retain(|v| *v != id && tiled.contains(v));
+        self.focus = self
+            .focus_history
+            .last()
+            .copied()
+            .unwrap_or_else(|| *tiled.last().expect("a view remains"));
         Ok(())
     }
 

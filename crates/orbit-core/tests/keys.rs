@@ -671,3 +671,17 @@ fn a_message_shows_until_the_next_key() {
         "kept for :messages"
     );
 }
+
+#[test]
+fn closing_a_window_goes_back_to_the_one_you_came_from() {
+    let mut ed = editor("#[a|]#\n");
+    feed(&mut ed, ":vs<ret>:vs<ret>");
+    let views = ed.layout.views();
+    // focus the first window, open another from it, close that
+    ed.focus = views[0];
+    feed(&mut ed, ":vs<ret>");
+    let came_from = views[0];
+    assert_ne!(ed.focus, came_from);
+    feed(&mut ed, ":q<ret>");
+    assert_eq!(ed.focus, came_from);
+}
