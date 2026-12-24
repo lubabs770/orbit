@@ -756,10 +756,12 @@ pub fn lua_api(rt: &Runtime, adapters: &Rc<RefCell<Adapters>>) -> mlua::Result<(
                     .stderr(std::process::Stdio::null())
                     .spawn()
                     .map_err(|e| lua_err(format!("{prog}: {e}")))?;
+                let pid = child.id();
                 // reaped when it exits
                 std::thread::spawn(move || child.wait());
                 let t = lua.create_table()?;
                 t.set("code", 0)?;
+                t.set("pid", pid)?;
                 return Ok(t);
             }
             let out = cmd.output().map_err(|e| lua_err(format!("{prog}: {e}")))?;

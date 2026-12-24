@@ -195,7 +195,7 @@ orbit.fs.rename(from, to)   -- makes to's folder; refuses an existing to
 orbit.fs.trash(path)        -- system trash; an error (nothing deleted) if it can't
 orbit.fs.mkdir(path)  orbit.fs.touch(path)  orbit.fs.is_dir(path)  orbit.fs.exists(path)
 orbit.exec({ "git", "status" }, { cwd = dir })  -- waits: {code=, stdout=, stderr=}
-orbit.exec({ "qlmanage", "-p", f }, { detach = true })  -- starts it, returns at once
+orbit.exec({ "qlmanage", "-p", f }, { detach = true })  -- starts it, returns {code=0, pid=} at once
 orbit.which("rg")           -- the program's path on PATH, or nil
 ```
 Commands: `adapter.open`, `adapter.apply`, `adapter.refresh`,
