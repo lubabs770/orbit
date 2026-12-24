@@ -2,6 +2,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # a dry run on a branch: builds and checks, uploads nothing to a release
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -11,16 +13,37 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, ext: tar.gz }
+          # static (musl): runs on any Linux, old glibc or none
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, ext: tar.gz, alpine: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, ext: tar.gz, alpine: true }
           - { os: macos-latest, target: aarch64-apple-darwin, ext: tar.gz }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: zip }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.alpine }}
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !matrix.alpine }}
       - run: cargo build --release --locked -p orbit --target ${{ matrix.target }}
+        if: ${{ !matrix.alpine }}
+      # Alpine's own gcc/g++ build LuaJIT and the C/C++ grammars for musl,
+      # and Rust there links statically by default
+      - name: Build (static, in Alpine)
+        if: ${{ matrix.alpine }}
+        run: |
+          docker run --rm -v "$PWD":/w -w /w rust:1-alpine sh -euc '
+            apk add --no-cache build-base perl make linux-headers >/dev/null
+            # LuaJIT on ARM calls __clear_cache, which lives in libgcc
+            case ${{ matrix.target }} in aarch64-*) export RUSTFLAGS="-C link-arg=-lgcc" ;; esac
+            cargo build --release --locked -p orbit --target ${{ matrix.target }}
+            chown -R '"$(id -u):$(id -g)"' target'
+          bin=target/${{ matrix.target }}/release/orbit
+          file "$bin"
+          file "$bin" | grep -Eq "static(ally|-pie)? linked" || { echo "not static"; exit 1; }
+          "$bin" --version
       - name: Package
         shell: bash
         run: |
@@ -30,7 +53,13 @@ jobs:
           [ -f "$bin.exe" ] && bin="$bin.exe"
           cp -r "$bin" runtime LICENSE-MIT LICENSE-APACHE README.md "$name"/
           if [ "${{ matrix.ext }}" = zip ]; then 7z a "$name.zip" "$name" >/dev/null; else tar czf "$name.tar.gz" "$name"; fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: orbit-${{ matrix.target }}
+          path: orbit-*.${{ matrix.ext }}
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           draft: true
           files: orbit-*.${{ matrix.ext }}

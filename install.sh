@@ -13,7 +13,8 @@ prefix="${ORBIT_PREFIX:-$HOME/.local}"
 fail() { echo "orbit install: $*" >&2; exit 1; }
 
 case "$(uname -s)/$(uname -m)" in
-  Linux/x86_64 | Linux/amd64) target=x86_64-unknown-linux-gnu ;;
+  Linux/x86_64 | Linux/amd64) target=x86_64-unknown-linux-musl ;;
+  Linux/aarch64 | Linux/arm64) target=aarch64-unknown-linux-musl ;;
   Darwin/arm64) target=aarch64-apple-darwin ;;
   *) fail "no build for $(uname -s) $(uname -m) yet; build from source: $repo#install-from-source" ;;
 esac
@@ -36,8 +37,16 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 echo "Downloading Orbit $version for $target"
-curl -fSL --progress-bar "$repo/releases/download/$version/$name.tar.gz" -o "$tmp/orbit.tar.gz" ||
-  fail "$version has no build for $target yet; see $repo/releases"
+if ! curl -fSL --progress-bar "$repo/releases/download/$version/$name.tar.gz" -o "$tmp/orbit.tar.gz"; then
+  # releases before the static builds have only the glibc one
+  [ "$target" = x86_64-unknown-linux-musl ] && [ -z "${ORBIT_TARGET:-}" ] ||
+    fail "$version has no build for $target yet; see $repo/releases"
+  target=x86_64-unknown-linux-gnu
+  name="orbit-$version-$target"
+  echo "No static build in $version; trying $target"
+  curl -fSL --progress-bar "$repo/releases/download/$version/$name.tar.gz" -o "$tmp/orbit.tar.gz" ||
+    fail "$version has no build for $target yet; see $repo/releases"
+fi
 tar -xzf "$tmp/orbit.tar.gz" -C "$tmp"
 [ -x "$tmp/$name/orbit" ] || fail "the download didn't contain orbit"
 
