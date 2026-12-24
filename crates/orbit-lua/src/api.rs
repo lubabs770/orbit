@@ -462,7 +462,17 @@ fn set_option(e: &mut Editor, name: &str, v: Value) -> mlua::Result<()> {
     match name {
         "theme" => o.theme = as_str(&v)?,
         "theme_background" => {
-            o.theme_background = if v.is_nil() { None } else { Some(as_str(&v)?) }
+            o.theme_background = if v.is_nil() {
+                None
+            } else {
+                let s = as_str(&v)?;
+                if orbit_core::theme::parse_background(&s).is_none() {
+                    return Err(mlua::Error::runtime(format!(
+                        "theme_background: \"terminal\", #rrggbb or a colour name, not {s:?}"
+                    )));
+                }
+                Some(s)
+            }
         }
         "which_key" => o.which_key = as_bool(&v)?,
         "which_key_delay_ms" => o.which_key_delay_ms = as_int(&v)?.max(0) as u64,

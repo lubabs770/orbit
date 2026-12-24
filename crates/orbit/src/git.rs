@@ -188,7 +188,10 @@ impl Git {
                     })
                 }
                 Reply::View(name, text) => {
-                    let b = ed.new_buffer(Rope::from_str(&text), Some(PathBuf::from(name)));
+                    let b = ed.new_buffer(Rope::from_str(&text), None);
+                    let buf = ed.buffers.get_mut(&b).expect("just made");
+                    buf.title = Some(name);
+                    buf.kind = Some("output".into());
                     ed.show_buffer(b);
                 }
                 Reply::Error(e) => ed.error(e),

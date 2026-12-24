@@ -74,8 +74,13 @@ pub fn style(s: theme::Style) -> Style {
 fn put(buf: &mut Buffer, x: u16, y: u16, sym: &str, st: Style) {
     // Raw control characters (ESC, CR, BEL...) from file contents or names
     // would be sent to the terminal as escape sequences: show a placeholder.
+    // A zero-width character (U+200B, a BOM, direction marks) takes one
+    // column in the editor but none on screen: show it, or everything after
+    // it on the line is drawn one column off.
     let sym = if sym.chars().any(char::is_control) {
         "\u{fffd}"
+    } else if !sym.is_empty() && sym.width() == 0 {
+        "\u{2591}"
     } else {
         sym
     };
@@ -128,14 +133,25 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
     // which-key panel above it
     let mut edit_h = area.height - 1;
     if let Some(items) = f.which_key.as_ref().filter(|i| !i.is_empty()) {
-        let colw = items
+        let longest = items
             .iter()
             .map(|(k, d)| k.width() + d.width() + 4)
             .max()
             .unwrap_or(10) as u16;
-        let cols = (area.width / colw.max(1)).max(1);
-        let rows = (items.len() as u16).div_ceil(cols);
         let cap = ed.options.panel_max_height.max(2);
+        // Columns as wide as the longest entry, unless that hides entries
+        // past the height cap: then more, narrower columns (descriptions
+        // cut short) so every key shows.
+        let fit_rows = cap.min(edit_h.saturating_sub(1)).saturating_sub(1).max(1);
+        let mut cols = (area.width / longest.max(1)).max(1);
+        let need = (items.len() as u16).div_ceil(fit_rows);
+        // (the `:` list scrolls to its highlight instead)
+        let completing = ed.prompt.as_ref().is_some_and(|p| !p.matches.is_empty());
+        if need > cols && !completing {
+            cols = need.min(area.width / 16).max(cols);
+        }
+        let colw = (area.width / cols).max(1);
+        let rows = (items.len() as u16).div_ceil(cols);
         let h = (rows + 1).min(cap).min(edit_h.saturating_sub(1));
         edit_h -= h;
         let panel = Rect::new(area.x, area.y + edit_h, area.width, h);
@@ -310,6 +326,33 @@ fn diag_style(th: &Theme, sev: orbit_core::diagnostics::Severity) -> Style {
 }
 
 /// The popup below the cursor (or above it), kept inside `edit`.
+/// `line` broken at spaces into rows of at most `width` columns; a word
+/// longer than a row is broken inside.
+fn wrap(line: &str, width: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for word in line.split(' ') {
+        let row = rows.last_mut().unwrap();
+        let room = width.saturating_sub(row.width());
+        if !row.is_empty() && word.width() < room {
+            row.push(' ');
+            row.push_str(word);
+            continue;
+        }
+        if !row.is_empty() {
+            rows.push(String::new());
+        }
+        for g in word.graphemes(true) {
+            let row = rows.last_mut().unwrap();
+            if row.width() + g.width() > width && !row.is_empty() {
+                rows.push(g.to_string());
+            } else {
+                row.push_str(g);
+            }
+        }
+    }
+    rows
+}
+
 fn draw_popup(
     buf: &mut Buffer,
     edit: Rect,
@@ -326,10 +369,24 @@ fn draw_popup(
         th.try_get("ui.menu.selected")
             .unwrap_or(th.get("ui.selection")),
     ));
-    let max_h: u16 = 10;
+    let menu = p.selected.is_some();
+    let max_h: u16 = if menu { 10 } else { 20 };
     let w = (p.lines.iter().map(|l| l.width()).max().unwrap_or(1) as u16 + 2)
         .min(edit.width.saturating_sub(2).max(4))
-        .min(60);
+        .min(if menu { 60 } else { 80 });
+    // messages and docs wrap to the popup instead of being cut off; a
+    // menu keeps one row per item
+    let wrapped: Vec<String>;
+    let lines: &[String] = if menu {
+        &p.lines
+    } else {
+        wrapped = p
+            .lines
+            .iter()
+            .flat_map(|l| wrap(l, w.saturating_sub(2).max(1) as usize))
+            .collect();
+        &wrapped
+    };
     let below = edit.y + edit.height - cy.saturating_add(1);
     let above_room = cy.saturating_sub(edit.y);
     let up = if p.above {
@@ -338,14 +395,14 @@ fn draw_popup(
         below < 3 && above_room > below
     };
     let room = if up { above_room } else { below };
-    let h = (p.lines.len() as u16).min(max_h).min(room);
+    let h = (lines.len() as u16).min(max_h).min(room);
     if h == 0 {
         return;
     }
     let y = if up { cy - h } else { cy + 1 };
     let x = cx.min(edit.x + edit.width - w);
     let first = p.selected.map_or(0, |s| s.saturating_sub(h as usize - 1));
-    for (i, line) in p.lines.iter().skip(first).take(h as usize).enumerate() {
+    for (i, line) in lines.iter().skip(first).take(h as usize).enumerate() {
         let row = y + i as u16;
         let rs = if p.selected == Some(first + i) {
             sel
@@ -400,17 +457,19 @@ fn draw_status(buf: &mut Buffer, r: Rect, f: &Frame, base: Style) {
             .map_or(st, |sc| st.patch(style(th.get(sc))));
         x = text(buf, x, r.y, max, t, s);
     }
-    // a message, if any, after the left segments
-    if let Some(m) = f.editor.messages.last() {
+    // a message, if any, after the left segments; it never covers the
+    // right-hand ones (line:column)
+    let right_w: u16 = f.statusline.1.iter().map(|(t, _)| t.width() as u16).sum();
+    if let Some(m) = f.editor.current_message() {
         let scope = if m.level == orbit_core::editor::Level::Error {
             "error"
         } else {
             "info"
         };
         let first = m.text.lines().next().unwrap_or("");
-        x = text(buf, x + 2, r.y, max, first, st.patch(style(th.get(scope))));
+        let room = max.saturating_sub(right_w + 1).max(x + 2);
+        x = text(buf, x + 2, r.y, room, first, st.patch(style(th.get(scope))));
     }
-    let right_w: u16 = f.statusline.1.iter().map(|(t, _)| t.width() as u16).sum();
     let mut rx = max.saturating_sub(right_w).max(x + 1);
     for (t, scope) in &f.statusline.1 {
         let s = scope
@@ -573,14 +632,27 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             )
         })
         .collect();
+    // Helix theme keys, most specific first: per mode, then primary
+    let first = |keys: &[String]| keys.iter().find_map(|k| th.styles.get(k.as_str()).copied());
+    let m = match ed.mode {
+        orbit_core::Mode::Insert => "insert",
+        orbit_core::Mode::Select => "select",
+        _ => "normal",
+    };
     let sel_st = style(th.get("ui.selection"));
-    let cur_st = style(
-        th.try_get("ui.cursor")
-            .unwrap_or(theme::Style::default().with(theme::modifier::REVERSED)),
-    );
+    let prim_sel_st =
+        style(first(&["ui.selection.primary".into()]).unwrap_or(th.get("ui.selection")));
+    let cur_style = first(&[format!("ui.cursor.{m}"), "ui.cursor".into()]);
+    let cur_st =
+        style(cur_style.unwrap_or(theme::Style::default().with(theme::modifier::REVERSED)));
     let prim_st = style(
-        th.try_get("ui.cursor.primary")
-            .unwrap_or(th.get("ui.cursor").with(theme::modifier::REVERSED)),
+        first(&[format!("ui.cursor.primary.{m}"), "ui.cursor.primary".into()]).unwrap_or_else(
+            || {
+                cur_style
+                    .unwrap_or_default()
+                    .with(theme::modifier::REVERSED)
+            },
+        ),
     );
     // the gutter is its own strip (`ui.gutter`), numbers and marks on it
     let gut = base.patch(style(th.get("ui.gutter")));
@@ -599,7 +671,8 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
     }
     let last_line = last_line.min(t.len_lines());
     let byte_range = t.line_to_byte(first_line)..t.line_to_byte(last_line);
-    // ponytail: linear scan of spans per char; an interval index if large files feel slow
+    // ponytail: linear scan of spans per drawn cell; an interval index if
+    // a huge visible region ever feels slow
     let spans = b
         .syntax
         .as_ref()
@@ -714,7 +787,7 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
                     return st.patch(cur_st);
                 }
                 if c >= *from && c < *to {
-                    st = st.patch(sel_st);
+                    st = st.patch(if *prim { prim_sel_st } else { sel_st });
                 }
             }
             st
@@ -735,8 +808,10 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             if row_here >= r.height {
                 break;
             }
-            let st = style_at(c, byte);
             if let Some((sx, sy)) = draw_at(x, row_here) {
+                // styled only when drawn: a long line's hidden part costs
+                // nothing (style_at scans the highlight spans)
+                let st = style_at(c, byte);
                 if g == "\t" {
                     for i in 0..w {
                         if let Some((px, py)) = draw_at(x + i, row_here) {
@@ -756,6 +831,9 @@ fn draw_view(buf: &mut Buffer, r: Rect, ed: &Editor, id: ViewId, base: Style, in
             x += w;
             c += n_chars;
             byte += g.len();
+            if !opts.soft_wrap && x > v.scroll.1 + tw as usize {
+                break; // the rest of the line is off the right edge
+            }
         }
         // a cursor on the line ending (or at EOF) shows as a cell after the text
         let eol = line_end_char;
@@ -1095,6 +1173,29 @@ mod tests {
     }
 
     #[test]
+    fn which_key_shows_every_key_within_the_height_cap() {
+        let mut ed = editor("#[a|]#");
+        ed.pending_keys = orbit_core::Key::parse_seq("<space>").unwrap();
+        let items: Vec<(String, String)> = (b'a'..=b'x')
+            .map(|c| {
+                (
+                    (c as char).to_string(),
+                    "a fairly long description of it".into(),
+                )
+            })
+            .collect();
+        let buf = render(&ed, 120, 40, Some(items));
+        let all = rows(&buf).join("\n");
+        for c in b'a'..=b'x' {
+            assert!(
+                all.contains(&format!(" {}  a fairly", c as char)),
+                "{} missing:\n{all}",
+                c as char
+            );
+        }
+    }
+
+    #[test]
     fn completion_panel_is_capped_and_scrolls_to_the_highlight() {
         let mut ed = editor("#[a|]#");
         ed.options.panel_max_height = 4;
@@ -1131,6 +1232,42 @@ mod tests {
             .collect();
         // only the cursor cell may carry a background (and only via the theme)
         assert!(painted.len() <= 1, "{painted:?}");
+    }
+
+    #[test]
+    fn primary_selection_and_mode_cursor_use_their_own_theme_keys() {
+        let mut ed = editor("#[abc|]#");
+        ed.theme = theme::Theme::from_toml(
+            "t",
+            "\"ui.selection\" = { bg = \"#111111\" }\n\"ui.selection.primary\" = { bg = \"#222222\" }\n\"ui.cursor.normal\" = { bg = \"#333333\" }",
+        )
+        .unwrap();
+        let buf = render(&ed, 20, 3, None);
+        let gutter = (0..20)
+            .find(|x| buf.cell((*x, 0)).unwrap().symbol() == "a")
+            .unwrap();
+        assert_eq!(
+            buf.cell((gutter, 0)).unwrap().bg,
+            Color::Rgb(0x22, 0x22, 0x22)
+        );
+        assert_eq!(
+            buf.cell((gutter + 2, 0)).unwrap().bg,
+            Color::Rgb(0x33, 0x33, 0x33)
+        );
+    }
+
+    #[test]
+    fn popup_text_wraps_instead_of_being_cut() {
+        assert_eq!(wrap("aa bb cc", 5), vec!["aa bb", "cc"]);
+        assert_eq!(wrap("abcdefgh", 3), vec!["abc", "def", "gh"]);
+        assert_eq!(wrap("", 3), vec![""]);
+    }
+
+    #[test]
+    fn zero_width_chars_get_a_visible_cell() {
+        let ed = editor("#[a|]#b\u{200B}cd");
+        let r = rows(&render(&ed, 20, 3, None));
+        assert!(r[0].contains("ab\u{2591}cd"), "{:?}", r[0]);
     }
 
     #[test]

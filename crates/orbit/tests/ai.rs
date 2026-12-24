@@ -295,3 +295,13 @@ fn cancel_from_the_source_buffer_stops_an_ask() {
     settle(&a);
     assert_eq!(a.rt.eval_json("orbit.ai_pending()").unwrap(), 0);
 }
+
+#[test]
+fn a_reply_for_text_deleted_meanwhile_is_dropped() {
+    let (port, _seen) = stub(upper);
+    let a = app(port, "anthropic");
+    load(&a, "one two\n");
+    feed(&a, "e<space>iupper<ret>d");
+    settle(&a);
+    assert_eq!(text(&a), " two\n", "{}", msg(&a));
+}

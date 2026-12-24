@@ -165,24 +165,24 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
     }),
     ("search.forward", "search", |e, a| search(e, a)),
     ("search.next", "next search match", |e, _| {
-        search_step(e, true)
+        repeat(e, 0, |e| search_step(e, true))
     }),
     ("search.prev", "previous search match", |e, _| {
-        search_step(e, false)
+        repeat(e, 0, |e| search_step(e, false))
     }),
     ("edit.delete", "delete selection", |e, _| delete(e)),
-    ("edit.change", "change selection", |e, _| {
-        delete(e)?;
-        e.set_mode(Mode::Insert);
-        Ok(())
-    }),
+    ("edit.change", "change selection", |e, _| change(e)),
     ("edit.yank", "yank selection", |e, _| {
         let n = yank(e);
         e.info(format!("yanked {n} selection(s)"));
         Ok(())
     }),
-    ("edit.paste_after", "paste after", |e, _| paste(e, true)),
-    ("edit.paste_before", "paste before", |e, _| paste(e, false)),
+    ("edit.paste_after", "paste after", |e, _| {
+        repeat(e, 0, |e| paste(e, true))
+    }),
+    ("edit.paste_before", "paste before", |e, _| {
+        repeat(e, 0, |e| paste(e, false))
+    }),
     ("edit.replace", "replace with char", |e, a| replace(e, a)),
     ("edit.toggle_case", "toggle case", |e, _| {
         map_selected_text(e, |s| {
@@ -203,9 +203,14 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
     ("edit.open_above", "open line above", |e, _| {
         open_line(e, false)
     }),
-    ("edit.indent", "indent", |e, _| indent(e, true)),
-    ("edit.unindent", "unindent", |e, _| indent(e, false)),
-    ("edit.join", "join lines", |e, _| join(e)),
+    ("edit.indent", "indent", |e, _| {
+        repeat(e, 0, |e| indent(e, true))
+    }),
+    ("edit.unindent", "unindent", |e, _| {
+        repeat(e, 0, |e| indent(e, false))
+    }),
+    // `4J` joins four lines: three joins
+    ("edit.join", "join lines", |e, _| repeat(e, 1, join)),
     ("edit.undo", "undo", |e, _| {
         let n = e.take_count();
         for _ in 0..n {
@@ -326,16 +331,29 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
         e.insert_text(&s);
         Ok(())
     }),
-    ("file.save", "save file", |e, a| save(e, a)),
+    ("file.save", "save file", |e, a| save(e, a, false)),
+    (
+        "file.save_force",
+        "save even if the file changed on disk or is read-only",
+        |e, a| save(e, a, true),
+    ),
     ("file.quit", "close window / quit", |e, _| quit(e)),
     ("file.quit_force", "quit without saving", |e, _| {
         e.should_quit = true;
         Ok(())
     }),
     ("file.write_quit", "save and quit", |e, a| {
-        save(e, a)?;
+        save(e, a, false)?;
         quit(e)
     }),
+    (
+        "file.write_quit_force",
+        "save (even over changes on disk) and quit",
+        |e, a| {
+            save(e, a, true)?;
+            quit(e)
+        },
+    ),
     ("file.open", "open file", |e, a| {
         let p = a.first().ok_or("usage: :open <path>")?;
         e.open(std::path::Path::new(p))
@@ -666,7 +684,10 @@ fn select_regex(e: &mut Editor, a: &Args) -> R {
         );
         return Ok(());
     };
-    let re = regex::Regex::new(pat).map_err(|err| format!("invalid regex: {err}"))?;
+    let re = regex::RegexBuilder::new(pat)
+        .multi_line(true)
+        .build()
+        .map_err(|err| format!("invalid regex: {err}"))?;
     let t = e.text().clone();
     let mut ranges = Vec::new();
     for r in e.selection().iter() {
@@ -788,14 +809,20 @@ fn search(e: &mut Editor, a: &Args) -> R {
         );
         return Ok(());
     };
-    regex::Regex::new(pat).map_err(|err| format!("invalid regex: {err}"))?;
+    regex::RegexBuilder::new(pat)
+        .multi_line(true)
+        .build()
+        .map_err(|err| format!("invalid regex: {err}"))?;
     e.last_search = Some(pat.clone());
     search_step(e, true)
 }
 
 fn search_step(e: &mut Editor, forward: bool) -> R {
     let pat = e.last_search.clone().ok_or("no search pattern (use /)")?;
-    let re = regex::Regex::new(&pat).map_err(|err| err.to_string())?;
+    let re = regex::RegexBuilder::new(&pat)
+        .multi_line(true)
+        .build()
+        .map_err(|err| err.to_string())?;
     let t = e.text().clone();
     let hay = t.to_string();
     let prim = e.selection().primary();
@@ -849,6 +876,43 @@ fn delete(e: &mut Editor) -> R {
         .map(|r| (r.from(), r.to(), None))
         .collect();
     e.apply(Transaction::change(&t, changes));
+    Ok(())
+}
+
+/// Runs `f` as many times as the count says, less `fewer` (at least once).
+fn repeat(e: &mut Editor, fewer: usize, f: impl Fn(&mut Editor) -> R) -> R {
+    let n = e.take_count().saturating_sub(fewer).max(1);
+    for _ in 0..n {
+        f(e)?;
+    }
+    Ok(())
+}
+
+/// Deletes the selections and enters insert mode. Whole lines keep their
+/// line ending, so `xc` replaces a line instead of joining the next one.
+fn change(e: &mut Editor) -> R {
+    yank(e);
+    let t = e.text().clone();
+    let ts = t.slice(..);
+    let changes: Vec<_> = e
+        .selection()
+        .iter()
+        .map(|r| {
+            let (from, mut to) = (r.from(), r.to());
+            let whole_line = to > from
+                && ts.char(to - 1) == '\n'
+                && ts.line_to_char(ts.char_to_line(from)) == from;
+            if whole_line {
+                to -= 1;
+                if to > from && ts.char(to - 1) == '\r' {
+                    to -= 1;
+                }
+            }
+            (from, to, None)
+        })
+        .collect();
+    e.apply(Transaction::change(&t, changes));
+    e.set_mode(Mode::Insert);
     Ok(())
 }
 
@@ -1113,7 +1177,14 @@ fn insert_newline(e: &mut Editor) -> R {
             let indent = line_indent(ts, ts.char_to_line(*p));
             let col = p - ts.line_to_char(ts.char_to_line(*p));
             let indent: String = indent.chars().take(col).collect();
-            (*p, *p, Some(format!("\n{indent}")))
+            // Match the line's own ending so CRLF files stay CRLF.
+            let line = ts.line(ts.char_to_line(*p));
+            let nl = if line.len_chars() >= 2 && line.char(line.len_chars() - 2) == '\r' {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            (*p, *p, Some(format!("{nl}{indent}")))
         })
         .collect();
     let cs = ChangeSet::from_changes(t.len_chars(), changes);
@@ -1157,41 +1228,61 @@ fn insert_delete(e: &mut Editor, forward: bool) -> R {
     Ok(())
 }
 
-fn save(e: &mut Editor, a: &Args) -> R {
-    if let Some(p) = a.first() {
-        let path = std::path::Path::new(p);
-        let abs = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map_err(|e| e.to_string())?
-                .join(path)
-        };
-        let buf = e.buffer_mut();
+fn save(e: &mut Editor, a: &Args, force: bool) -> R {
+    let target = match a.first() {
+        Some(p) => {
+            let path = std::path::Path::new(p);
+            Some(if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| e.to_string())?
+                    .join(path)
+            })
+        }
+        None => None,
+    };
+    let renamed = target.is_some() && target != e.buffer().path;
+    let path = target
+        .or_else(|| e.buffer().path.clone())
+        .ok_or("no file name: use :w <path>")?;
+    let shown = path.display().to_string();
+    if !force {
+        // Writing over a file another program changed since we read it.
+        let known = if renamed { None } else { e.buffer().disk_mtime };
+        if let (Some(known), Some(now)) = (known, crate::save::modified_time(&path)) {
+            if now != known {
+                return Err(format!(
+                    "{shown} changed on disk since it was opened (:w! to overwrite it)"
+                ));
+            }
+        }
+        if renamed && std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err(format!("{shown} already exists (:w! to overwrite it)"));
+        }
+        crate::save::check_writable(&path).map_err(|err| format!("{shown}: {err}"))?;
+    }
+    if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("{shown} is a folder"));
+    }
+    let text = e.text().clone();
+    crate::save::atomic_write(&path, &text).map_err(|err| format!("{shown}: {err}"))?;
+    // Only a write that worked renames the buffer.
+    let buf = e.buffer_mut();
+    if buf.path.as_ref() != Some(&path) {
         if buf.syntax.is_none() {
-            buf.syntax = crate::syntax::LanguageId::detect(&abs, &buf.text)
+            buf.syntax = crate::syntax::LanguageId::detect(&path, &buf.text)
                 .and_then(|lang| crate::syntax::Syntax::new(lang, &buf.text));
         }
-        buf.path = Some(abs);
+        buf.path = Some(path.clone());
     }
-    let path = e
-        .buffer()
-        .path
-        .clone()
-        .ok_or("no file name: use :w <path>")?;
-    let text = e.text().clone();
-    crate::save::atomic_write(&path, &text).map_err(|err| format!("{}: {err}", path.display()))?;
-    let buf = e.buffer_mut();
+    buf.disk_mtime = crate::save::modified_time(&path);
     buf.history.mark_saved();
     buf.modified = false;
     let id = buf.id;
     e.events
         .push(crate::editor::EditorEvent::BufferSaved { buffer: id });
-    e.info(format!(
-        "written {} ({} bytes)",
-        path.display(),
-        text.len_bytes()
-    ));
+    e.info(format!("written {shown} ({} bytes)", text.len_bytes()));
     Ok(())
 }
 

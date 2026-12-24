@@ -114,6 +114,33 @@ fn named(name: &str) -> Option<Color> {
     })
 }
 
+/// Grammar capture names (nvim-treesitter style) that Helix themes call
+/// something else.
+fn alias(scope: &str) -> Option<&'static str> {
+    let first = scope.split('.').next()?;
+    Some(match first {
+        "number" | "float" => "constant.numeric",
+        "boolean" => "constant.builtin.boolean",
+        "conditional" => "keyword.control.conditional",
+        "repeat" => "keyword.control.repeat",
+        "include" => "keyword.control.import",
+        "exception" => "keyword.control.exception",
+        "method" => "function.method",
+        "field" | "property" => "variable.other.member",
+        "parameter" => "variable.parameter",
+        "character" => "constant.character",
+        _ => return None,
+    })
+}
+
+/// `theme_background`: `"terminal"`, `#rrggbb` or a colour name.
+pub fn parse_background(s: &str) -> Option<Background> {
+    if s == "terminal" {
+        return Some(Background::Terminal);
+    }
+    hex(s).or_else(|| named(s)).map(Background::Color)
+}
+
 fn hex(s: &str) -> Option<Color> {
     let h = s.strip_prefix('#')?;
     if h.len() != 6 {
@@ -255,16 +282,31 @@ impl Theme {
     }
 
     /// Style for a scope with dotted fallback (`a.b.c` → `a.b` → `a`).
+    /// This theme with its background replaced (`theme_background`).
+    pub fn with_background(mut self, bg: Background) -> Theme {
+        let st = self.styles.entry("ui.background".into()).or_default();
+        st.bg = match bg {
+            Background::Terminal => None,
+            Background::Color(c) => Some(c),
+        };
+        self.background = bg;
+        self
+    }
+
     pub fn get(&self, scope: &str) -> Style {
+        self.lookup(scope)
+            .or_else(|| alias(scope).and_then(|a| self.lookup(a)))
+            .unwrap_or_default()
+    }
+
+    /// `scope`, then its parents (`keyword.control` → `keyword`).
+    fn lookup(&self, scope: &str) -> Option<Style> {
         let mut s = scope;
         loop {
             if let Some(st) = self.styles.get(s) {
-                return *st;
+                return Some(*st);
             }
-            match s.rfind('.') {
-                Some(i) => s = &s[..i],
-                None => return Style::default(),
-            }
+            s = &s[..s.rfind('.')?];
         }
     }
 
@@ -493,5 +535,21 @@ pink = "#ff00aa"
                 t.styles.len()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    #[test]
+    fn grammar_names_find_helix_theme_scopes() {
+        let t = Theme::from_toml(
+            "x",
+            "\"constant.numeric\" = \"#d19a66\"\n\"keyword.control.conditional\" = \"#c678dd\"",
+        )
+        .unwrap();
+        assert_eq!(t.get("number").fg, Some(Color::Rgb(0xd1, 0x9a, 0x66)));
+        assert_eq!(t.get("conditional").fg, Some(Color::Rgb(0xc6, 0x78, 0xdd)));
     }
 }

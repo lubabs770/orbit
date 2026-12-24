@@ -117,9 +117,11 @@ fn renaming_onto_an_existing_name_fails_safely() {
     assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "A");
     assert_eq!(
         text(&a),
-        "sub/\na.txt\nb.txt\n",
-        "shows what is really there"
+        "sub/\nb.txt\nb.txt\n",
+        "your edits are kept to fix"
     );
+    feed(&a, "u");
+    assert_eq!(text(&a), "sub/\na.txt\nb.txt\n");
 }
 
 #[test]
@@ -274,7 +276,8 @@ fn case_only_rename_and_enter_on_an_edited_line() {
     open_dir(&a, &d);
     feed(&a, "jA2<esc><ret>");
     assert_eq!(text(&a), "A", "opens the listed a.txt, not a.txt2");
-    feed(&a, "-ghrA:w<ret>");
+    // back in the folder, the unapplied `2` is still there: undo it
+    feed(&a, "-ughrA:w<ret>");
     let names: Vec<_> = std::fs::read_dir(&d)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -284,4 +287,15 @@ fn case_only_rename_and_enter_on_an_edited_line() {
         "{names:?} {}",
         msg(&a)
     );
+}
+
+#[test]
+fn coming_back_to_a_folder_keeps_edits_not_yet_applied() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    feed(&a, "jA.renamed<esc>");
+    let edited = text(&a);
+    feed(&a, "-");
+    open_dir(&a, &d);
+    assert_eq!(text(&a), edited);
 }

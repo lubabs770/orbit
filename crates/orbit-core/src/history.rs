@@ -317,13 +317,16 @@ impl History {
     /// The newest revision made within `d` after the current one.
     pub fn later_by(&mut self, d: Duration) -> Vec<Transaction> {
         self.flush();
-        let t = self.revisions[self.current].at + d;
-        let to = self
-            .revisions
-            .iter()
-            .rposition(|r| r.at <= t)
-            .unwrap_or(0)
-            .max(self.current);
+        // A time past what Instant can hold means "the newest".
+        let to = match self.revisions[self.current].at.checked_add(d) {
+            Some(t) => self
+                .revisions
+                .iter()
+                .rposition(|r| r.at <= t)
+                .unwrap_or(0)
+                .max(self.current),
+            None => self.revisions.len() - 1,
+        };
         self.jump_to(to)
     }
 }
@@ -331,6 +334,12 @@ impl History {
 #[cfg(test)]
 mod saved_tests {
     use super::*;
+
+    #[test]
+    fn later_by_a_huge_time_does_not_panic() {
+        let mut h = History::default();
+        h.later_by(Duration::from_secs(u64::MAX / 2));
+    }
     use crate::{ChangeSet, Rope, Selection};
 
     fn change(h: &mut History, text: &mut Rope, at: usize) {

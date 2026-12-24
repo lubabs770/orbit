@@ -5,8 +5,18 @@
 use std::io::Read;
 use std::path::Path;
 
-/// What to show for `path`, or `None` if it's text.
+/// What to show for `path`, or `None` if it looks like text.
 pub fn describe(path: &Path) -> Option<String> {
+    describe_as(path, true)
+}
+
+/// What to show for `path`, a file already known not to be text (its
+/// first bad byte may be past the part `describe` looks at).
+pub fn describe_anyway(path: &Path) -> Option<String> {
+    describe_as(path, false)
+}
+
+fn describe_as(path: &Path, check: bool) -> Option<String> {
     let mut head = Vec::new();
     std::fs::File::open(path)
         .ok()?
@@ -14,6 +24,7 @@ pub fn describe(path: &Path) -> Option<String> {
         .read_to_end(&mut head)
         .ok()?;
     match std::str::from_utf8(&head) {
+        _ if !check => {}
         Ok(_) => return None,
         // cut off mid-character at the end of what was read: still text
         Err(e) if e.error_len().is_none() => return None,

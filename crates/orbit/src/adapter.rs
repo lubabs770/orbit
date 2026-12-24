@@ -131,6 +131,15 @@ pub fn open(
         .iter()
         .find(|(_, l)| l.adapter == adapter && l.arg == arg)
         .map(|(b, _)| *b);
+    // Coming back to a listing with edits not yet applied: show it as you
+    // left it instead of listing over them.
+    {
+        let mut ed = rt.editor.borrow_mut();
+        if let Some(b) = existing.filter(|b| ed.buffers.get(b).is_some_and(|b| b.modified)) {
+            ed.show_buffer(b);
+            return Ok(b);
+        }
+    }
     let c = ctx(rt, adapter, arg, existing)?;
     if adapter == "dir" && rt.editor.borrow().options.zoxide {
         let d = Path::new(arg);
@@ -274,15 +283,25 @@ fn run_apply(
         Ok(_) => Ok(()),
         Err(e) => Err(lua_error_text(&e)),
     };
-    // list again either way: the buffer shows what is really there now
+    // A refusal keeps your edits to fix and :w again; the error says what
+    // happened (the adapter decides whether anything was applied first).
+    if let Err(e) = result {
+        return Err(format!(
+            "{e} (your edits are kept: fix them and :w, or u to undo)"
+        ));
+    }
+    // the buffer shows what is really there now
     let focus = {
         let ed = rt.editor.borrow();
         let t = ed.text().slice(..);
         let line = t.char_to_line(ed.selection().primary().cursor(t));
         t.line(line).to_string().trim_end().to_string()
     };
+    // listed again on purpose, over the now-applied edits
+    if let Some(b) = rt.editor.borrow_mut().buffers.get_mut(&buf) {
+        b.modified = false;
+    }
     open(rt, adapters, &adapter, &arg, Some(&focus))?;
-    result?;
     rt.editor
         .borrow_mut()
         .info(format!("applied: {}", counts(&ch)));
@@ -380,9 +399,18 @@ pub fn open_path(rt: &Runtime, adapters: &RefCell<Adapters>, path: &str) -> Resu
         open_binary(rt, &abs, &text);
         return Ok(());
     }
-    rt.editor
+    let r = rt
+        .editor
         .borrow_mut()
-        .run_builtin("file.open", &vec![path.to_string()])
+        .run_builtin("file.open", &vec![path.to_string()]);
+    // not UTF-8 somewhere past the part `describe` looked at
+    if r.as_ref().is_err_and(|e| e.contains("UTF-8")) {
+        if let Some(text) = crate::picture::describe_anyway(&abs) {
+            open_binary(rt, &abs, &text);
+            return Ok(());
+        }
+    }
+    r
 }
 
 /// A file that isn't text: its description in a buffer with no path (so

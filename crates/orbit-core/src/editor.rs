@@ -79,6 +79,12 @@ pub struct Buffer {
     pub screen: Option<Screen>,
     /// Colours of a terminal's text: (from, to) in chars, sorted.
     pub colors: Vec<(usize, usize, crate::theme::Style)>,
+    /// When the file was last read or written by Orbit, to notice changes
+    /// another program made before `:w` overwrites them.
+    pub disk_mtime: Option<std::time::SystemTime>,
+    /// Where the last window to leave this buffer had its cursor and
+    /// scroll, so coming back (`:bn`, `:e`, after `gd`) resumes there.
+    pub left_at: Option<(Selection, (usize, usize))>,
 }
 
 /// What a terminal shows right now (see `terminal.rs` in the app).
@@ -160,7 +166,10 @@ impl Buffer {
     /// Unsaved text that `:q` and closing should protect (a process
     /// transcript never counts).
     pub fn unsaved(&self) -> bool {
-        self.modified && self.kind.as_deref() != Some("binary") && !self.transcript()
+        // pictures and command output (`*run*`, `<space>!`) aren't yours to save
+        self.modified
+            && !matches!(self.kind.as_deref(), Some("binary" | "output"))
+            && !self.transcript()
     }
 
     /// Text a program wrote: no undo history, never "unsaved".
@@ -271,6 +280,8 @@ const EX_WORDS: &[&str] = &[
     "quit",
     "quit!",
     "wq",
+    "w!",
+    "wq!",
     "edit",
     "open",
     "theme",
@@ -519,6 +530,9 @@ pub struct Editor {
     pub views: BTreeMap<ViewId, View>,
     pub layout: Layout,
     pub focus: ViewId,
+    /// Windows focused before, newest last: closing one goes back to
+    /// where you were, not to whichever window is last in the layout.
+    pub focus_history: Vec<ViewId>,
     pub mode: Mode,
     pub registers: HashMap<char, Vec<String>>,
     pub commands: CommandRegistry,
@@ -532,6 +546,9 @@ pub struct Editor {
     pub popup: Option<crate::diagnostics::Popup>,
     pub events: Vec<EditorEvent>,
     pub messages: Vec<Message>,
+    /// How many messages existed at the last key press: older ones are
+    /// history (`:messages`), no longer shown in the statusline.
+    pub messages_seen: usize,
     pub options: Options,
     pub theme: crate::theme::Theme,
     pub should_quit: bool,
@@ -564,6 +581,7 @@ impl Editor {
             views: BTreeMap::new(),
             layout: Layout::new(0),
             focus: 0,
+            focus_history: Vec::new(),
             mode: Mode::Normal,
             registers: HashMap::new(),
             commands: CommandRegistry::default(),
@@ -575,6 +593,7 @@ impl Editor {
             events: Vec::new(),
             popup: None,
             messages: Vec::new(),
+            messages_seen: 0,
             options: Options::default(),
             theme: crate::theme::Theme::terminal(None),
             should_quit: false,
@@ -634,6 +653,8 @@ impl Editor {
                 ghost: None,
                 screen: None,
                 colors: Vec::new(),
+                disk_mtime: None,
+                left_at: None,
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -663,21 +684,34 @@ impl Editor {
     /// Opens `path` (or switches to it if already open) in the focused view.
     pub fn open(&mut self, path: &Path) -> std::io::Result<BufferId> {
         let path = absolutize(path);
-        if let Some(b) = self
-            .buffers
-            .values()
-            .find(|b| b.path.as_deref() == Some(&path))
-        {
+        // The same file by another spelling (`..`, a symlink) is the same buffer.
+        let real = crate::save::canonical(&path).ok();
+        if let Some(b) = self.buffers.values().find(|b| {
+            b.path.as_deref() == Some(&path)
+                || real.is_some()
+                    && b.path
+                        .as_deref()
+                        .and_then(|p| crate::save::canonical(p).ok())
+                        == real
+        }) {
             let id = b.id;
             self.show_buffer(id);
             return Ok(id);
+        }
+        // A pipe or device would block the editor on read, forever.
+        if std::fs::metadata(&path).is_ok_and(|m| !m.is_file()) {
+            return Err(std::io::Error::other("not a regular file"));
         }
         let text = match std::fs::File::open(&path) {
             Ok(f) => Rope::from_reader(std::io::BufReader::new(f))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Rope::new(),
             Err(e) => return Err(e),
         };
+        let mtime = crate::save::modified_time(&path);
         let id = self.new_buffer(text, Some(path));
+        if let Some(b) = self.buffers.get_mut(&id) {
+            b.disk_mtime = mtime;
+        }
         // Replace an untouched scratch buffer instead of piling them up.
         let old = self.view().buffer;
         self.show_buffer(id);
@@ -694,16 +728,28 @@ impl Editor {
 
     /// Shows `buffer` in the focused view.
     pub fn show_buffer(&mut self, buffer: BufferId) {
-        let sel = self
+        let (old, old_sel, old_scroll) = {
+            let v = self.view();
+            (v.buffer, v.selection.clone(), v.scroll)
+        };
+        if old == buffer {
+            self.finish_command();
+            return;
+        }
+        if let Some(b) = self.buffers.get_mut(&old) {
+            b.left_at = Some((old_sel, old_scroll));
+        }
+        let (sel, scroll) = self
             .views
             .values()
             .find(|v| v.buffer == buffer && v.id != self.focus)
-            .map(|v| v.selection.clone())
-            .unwrap_or_else(|| Selection::single(0, 0));
+            .map(|v| (v.selection.clone(), v.scroll))
+            .or_else(|| self.buffers.get(&buffer).and_then(|b| b.left_at.clone()))
+            .unwrap_or_else(|| (Selection::single(0, 0), (0, 0)));
         let view = self.view_mut();
         view.buffer = buffer;
         view.selection = sel;
-        view.scroll = (0, 0);
+        view.scroll = scroll;
         self.finish_command();
     }
 
@@ -963,6 +1009,10 @@ impl Editor {
     /// Restores selection invariants on every view; call after each command.
     /// A cursor that ended up inside a closed fold opens it.
     pub fn finish_command(&mut self) {
+        if self.focus_history.last() != Some(&self.focus) {
+            self.focus_history.retain(|v| *v != self.focus);
+            self.focus_history.push(self.focus);
+        }
         let insert = self.mode == Mode::Insert;
         let focus = self.focus;
         for (id, v) in self.views.iter_mut() {
@@ -1003,6 +1053,14 @@ impl Editor {
         self.messages.last()
     }
 
+    /// The message to show in the statusline: one that arrived since the
+    /// last key press.
+    pub fn current_message(&self) -> Option<&Message> {
+        self.messages
+            .last()
+            .filter(|_| self.messages.len() > self.messages_seen)
+    }
+
     /// Runs a native command (inside an undo group) and restores invariants.
     /// Runs the built-in `name` even if something replaced it.
     pub fn run_builtin(&mut self, name: &str, args: &Args) -> Result<(), String> {
@@ -1031,6 +1089,7 @@ impl Editor {
 
     /// Translates a key into an action; doesn't run commands itself.
     pub fn handle_key(&mut self, key: Key) -> Dispatch {
+        self.messages_seen = self.messages.len();
         if let Some(cmd) = self.await_char.take() {
             return match key.code {
                 KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt => Dispatch::Run {
@@ -1363,6 +1422,8 @@ impl Editor {
         };
         let name = match word {
             "w" | "write" => return Ok(whole_rest("file.save")),
+            "w!" | "write!" => return Ok(whole_rest("file.save_force")),
+            "wq!" | "x!" => return Ok(whole_rest("file.write_quit_force")),
             "q" | "quit" => "file.quit",
             "q!" | "quit!" => "file.quit_force",
             "wq" | "x" => return Ok(whole_rest("file.write_quit")),
@@ -1492,8 +1553,37 @@ impl Editor {
                 l
             };
             let top = crate::fold::shown(&spans, v.scroll.0);
-            let (highest, lowest) = (back(off), back(h - 1 - off));
-            v.scroll.0 = top.clamp(lowest, highest);
+            let w = area.w as usize;
+            if self.options.soft_wrap && w > 0 {
+                // a wrapped line takes several rows: count them, so the
+                // cursor's row (not just its line) stays on screen
+                let tab = self.options.tab_width as usize;
+                let t = buf.text.slice(..);
+                let rows_of = |l: usize| {
+                    let end = crate::movement::line_end(t, l);
+                    crate::movement::display_col(t, end, tab).div_ceil(w).max(1)
+                };
+                let cur_row = col / w;
+                let mut top = top.min(back(off));
+                // ponytail: scroll is a line number, so a single line longer
+                // than the window can't show its end; a row offset if needed
+                loop {
+                    let mut rows = cur_row;
+                    let mut l = top;
+                    while l < line {
+                        rows += rows_of(l);
+                        l = crate::fold::next_shown(&spans, l);
+                    }
+                    if rows + off < h || top >= line {
+                        break;
+                    }
+                    top = crate::fold::next_shown(&spans, top);
+                }
+                v.scroll.0 = top;
+            } else {
+                let (highest, lowest) = (back(off), back(h - 1 - off));
+                v.scroll.0 = top.clamp(lowest, highest);
+            }
         }
         let w = area.w as usize;
         if !self.options.soft_wrap && w > 8 {
@@ -1537,7 +1627,13 @@ impl Editor {
             return Err("can't close the last window".into());
         }
         self.views.remove(&id);
-        self.focus = *self.layout.views().last().expect("a view remains");
+        let tiled = self.layout.views();
+        self.focus_history.retain(|v| *v != id && tiled.contains(v));
+        self.focus = self
+            .focus_history
+            .last()
+            .copied()
+            .unwrap_or_else(|| *tiled.last().expect("a view remains"));
         Ok(())
     }
 

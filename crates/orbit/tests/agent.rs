@@ -283,3 +283,12 @@ fn relative_paths_are_refused() {
     say(&a, "read rel.txt");
     wait_for(&a, "read: ERROR rel.txt: paths must be absolute");
 }
+
+#[test]
+fn text_typed_after_esc_and_i_is_still_sent() {
+    let d = temp();
+    let a = app(&d);
+    feed(&a, "<space>c<esc>i");
+    say(&a, "hey");
+    wait_for(&a, "echo: hey");
+}

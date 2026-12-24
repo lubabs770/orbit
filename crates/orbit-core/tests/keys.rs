@@ -36,7 +36,7 @@ fn one_insert_session_is_one_undo_step_and_restores_selection() {
 
 #[test]
 fn change_replaces_selection() {
-    keys("#[f|]#oo bar", "wcX<esc>", "X#[b|]#ar");
+    keys("#[f|]#oo bar", "wcX<esc>", "X#[|b]#ar");
 }
 
 #[test]
@@ -510,8 +510,8 @@ fn tab_completes_commands_at_the_colon_prompt() {
     assert_eq!(p(&ed).matches.len(), 1);
     feed(&mut ed, "<esc>");
     // command names too, not only the short words
-    feed(&mut ed, ":file.sa<tab>");
-    assert_eq!(p(&ed).input, "file.save ");
+    feed(&mut ed, ":file.ope<tab>");
+    assert_eq!(p(&ed).input, "file.open ");
 }
 
 #[test]
@@ -592,4 +592,120 @@ fn tab_completes_paths_after_edit() {
     assert_eq!(p.input, format!("e {d}/src/"));
     assert_eq!(p.matches[0].0, format!("{d}/src/lib.rs"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn text_after(input: &str, k: &str) -> String {
+    let mut ed = editor(input);
+    feed(&mut ed, k);
+    ed.text().to_string()
+}
+
+#[test]
+fn change_at_cursors_one_character_apart() {
+    assert_eq!(
+        text_after("#[f|]#oo\nfoo\n", "%sfoo<ret>cbar<esc>"),
+        "bar\nbar\n"
+    );
+    assert_eq!(
+        text_after("#[o|]#ne two\n", "%s\\w+<ret>cXYZ<esc>"),
+        "XYZ XYZ\n"
+    );
+}
+
+#[test]
+fn change_a_line_keeps_its_line_ending() {
+    assert_eq!(
+        text_after("#[o|]#ne\ntwo\nthree\n", "xcNEW<esc>"),
+        "NEW\ntwo\nthree\n"
+    );
+    assert_eq!(
+        text_after("#[o|]#ne\r\ntwo\r\n", "xcN<esc>"),
+        "N\r\ntwo\r\n"
+    );
+}
+
+#[test]
+fn caret_and_dollar_match_at_every_line() {
+    let mut ed = editor("#[f|]#oo1\nfoo2\nfoo3\n");
+    feed(&mut ed, "%s^foo<ret>");
+    assert_eq!(ed.selection().len(), 3);
+    let mut ed = editor("#[a|]# b\nfoo\nbar foo\n");
+    feed(&mut ed, "/^bar<ret>");
+    assert_eq!(state(&ed), "a b\nfoo\n#[bar|]# foo\n");
+}
+
+#[test]
+fn counts_repeat_join_paste_search_and_indent() {
+    assert_eq!(text_after("#[a|]#\nb\nc\nd\ne\n", "4J"), "a b c d\ne\n");
+    assert_eq!(
+        text_after("#[o|]#ne\ntwo\n", "xy3p"),
+        "one\none\none\none\ntwo\n"
+    );
+    assert_eq!(
+        text_after("#[a|]#b\n", "2<gt>"),
+        format!("{}ab\n", " ".repeat(8))
+    );
+    let mut ed = editor("#[a|]#1 a2 a3 a4\n");
+    feed(&mut ed, "/a\\d<ret>3n");
+    assert_eq!(state(&ed), "#[a1|]# a2 a3 a4\n");
+}
+
+#[test]
+fn enter_in_a_crlf_file_types_crlf() {
+    assert_eq!(
+        text_after("#[o|]#ne\r\ntwo\r\n", "A<ret>new<esc>"),
+        "one\r\nnew\r\ntwo\r\n"
+    );
+}
+
+#[test]
+fn a_message_shows_until_the_next_key() {
+    let mut ed = editor("#[o|]#ne\n");
+    feed(&mut ed, "p");
+    assert_eq!(ed.current_message().unwrap().text, "nothing to paste");
+    feed(&mut ed, "i");
+    assert!(ed.current_message().is_none());
+    assert_eq!(
+        ed.last_message().unwrap().text,
+        "nothing to paste",
+        "kept for :messages"
+    );
+}
+
+#[test]
+fn closing_a_window_goes_back_to_the_one_you_came_from() {
+    let mut ed = editor("#[a|]#\n");
+    feed(&mut ed, ":vs<ret>:vs<ret>");
+    let views = ed.layout.views();
+    // focus the first window, open another from it, close that
+    ed.focus = views[0];
+    feed(&mut ed, ":vs<ret>");
+    let came_from = views[0];
+    assert_ne!(ed.focus, came_from);
+    feed(&mut ed, ":q<ret>");
+    assert_eq!(ed.focus, came_from);
+}
+
+#[test]
+fn soft_wrap_scrolls_by_rows_so_the_cursor_shows() {
+    let long = "word ".repeat(200); // 1000 columns: 25 rows at width 40
+    let mut ed = editor(&format!("#[f|]#irst\n{long}\ntail 1\ntail 2\n"));
+    ed.options.soft_wrap = true;
+    feed(&mut ed, "ge");
+    let view = ed.focus;
+    let area = orbit_core::Rect {
+        x: 0,
+        y: 0,
+        w: 40,
+        h: 10,
+    };
+    ed.ensure_cursor_visible(view, area);
+    assert!(
+        ed.views[&view].scroll.0 >= 2,
+        "scroll {:?}",
+        ed.views[&view].scroll
+    );
+    feed(&mut ed, "gg");
+    ed.ensure_cursor_visible(view, area);
+    assert_eq!(ed.views[&view].scroll.0, 0);
 }

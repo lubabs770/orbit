@@ -166,6 +166,13 @@ fn runaway_lua_is_stopped() {
         .exec("local x = 0 while true do x = x + 1 end", "t")
         .unwrap_err();
     assert!(e.contains("ran too long"), "{e}");
+    // inside a coroutine too
+    let t = std::time::Instant::now();
+    let e = rt
+        .exec("coroutine.wrap(function() while true do end end)()", "t")
+        .unwrap_err();
+    assert!(e.contains("ran too long"), "{e}");
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
     // the editor still works afterwards
     rt.exec("orbit.message('alive')", "t").unwrap();
     // a stuck statusline segment shows ! instead of freezing the frame
@@ -176,4 +183,14 @@ fn runaway_lua_is_stopped() {
     .unwrap();
     let view = rt.editor.borrow().focus;
     assert_eq!(rt.statusline(view).0[0].text, "!");
+}
+
+#[test]
+fn print_goes_to_the_message_line() {
+    let rt = rt("#[a|]#");
+    rt.exec("print('HELLO', 7, nil)", "t").unwrap();
+    assert_eq!(
+        rt.editor.borrow().last_message().unwrap().text,
+        "HELLO\t7\tnil"
+    );
 }
