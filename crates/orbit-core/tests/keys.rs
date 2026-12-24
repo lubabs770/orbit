@@ -36,7 +36,7 @@ fn one_insert_session_is_one_undo_step_and_restores_selection() {
 
 #[test]
 fn change_replaces_selection() {
-    keys("#[f|]#oo bar", "wcX<esc>", "X#[b|]#ar");
+    keys("#[f|]#oo bar", "wcX<esc>", "X#[|b]#ar");
 }
 
 #[test]
@@ -592,4 +592,22 @@ fn tab_completes_paths_after_edit() {
     assert_eq!(p.input, format!("e {d}/src/"));
     assert_eq!(p.matches[0].0, format!("{d}/src/lib.rs"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn text_after(input: &str, k: &str) -> String {
+    let mut ed = editor(input);
+    feed(&mut ed, k);
+    ed.text().to_string()
+}
+
+#[test]
+fn change_at_cursors_one_character_apart() {
+    assert_eq!(text_after("#[f|]#oo\nfoo\n", "%sfoo<ret>cbar<esc>"), "bar\nbar\n");
+    assert_eq!(text_after("#[o|]#ne two\n", "%s\\w+<ret>cXYZ<esc>"), "XYZ XYZ\n");
+}
+
+#[test]
+fn change_a_line_keeps_its_line_ending() {
+    assert_eq!(text_after("#[o|]#ne\ntwo\nthree\n", "xcNEW<esc>"), "NEW\ntwo\nthree\n");
+    assert_eq!(text_after("#[o|]#ne\r\ntwo\r\n", "xcN<esc>"), "N\r\ntwo\r\n");
 }

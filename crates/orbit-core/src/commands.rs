@@ -171,11 +171,7 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
         search_step(e, false)
     }),
     ("edit.delete", "delete selection", |e, _| delete(e)),
-    ("edit.change", "change selection", |e, _| {
-        delete(e)?;
-        e.set_mode(Mode::Insert);
-        Ok(())
-    }),
+    ("edit.change", "change selection", |e, _| change(e)),
     ("edit.yank", "yank selection", |e, _| {
         let n = yank(e);
         e.info(format!("yanked {n} selection(s)"));
@@ -849,6 +845,34 @@ fn delete(e: &mut Editor) -> R {
         .map(|r| (r.from(), r.to(), None))
         .collect();
     e.apply(Transaction::change(&t, changes));
+    Ok(())
+}
+
+/// Deletes the selections and enters insert mode. Whole lines keep their
+/// line ending, so `xc` replaces a line instead of joining the next one.
+fn change(e: &mut Editor) -> R {
+    yank(e);
+    let t = e.text().clone();
+    let ts = t.slice(..);
+    let changes: Vec<_> = e
+        .selection()
+        .iter()
+        .map(|r| {
+            let (from, mut to) = (r.from(), r.to());
+            let whole_line = to > from
+                && ts.char(to - 1) == '\n'
+                && ts.line_to_char(ts.char_to_line(from)) == from;
+            if whole_line {
+                to -= 1;
+                if to > from && ts.char(to - 1) == '\r' {
+                    to -= 1;
+                }
+            }
+            (from, to, None)
+        })
+        .collect();
+    e.apply(Transaction::change(&t, changes));
+    e.set_mode(Mode::Insert);
     Ok(())
 }
 

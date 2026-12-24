@@ -112,6 +112,11 @@ impl Range {
                 let start = prev_grapheme(text, len);
                 return Range::new(start, len);
             }
+            // In insert mode the block points backwards, so text typed at
+            // its cursor never lands past a neighbouring cursor's text.
+            if allow_eof_point {
+                return Range::new(next_grapheme(text, head), head);
+            }
             return Range::new(head, next_grapheme(text, head));
         }
         Range::new(anchor, head)
