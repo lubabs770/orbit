@@ -127,7 +127,7 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 
 - 2026-12-23: real terminal (branch real-terminal): `:term` runs programs in a full emulator (`alacritty_terminal`; crates/orbit/src/terminal.rs), replacing M4 decision 1 for `:term` only (Sam). `:proc`, `<space>e` and runbooks keep the editable process buffers. Sam may want an editable terminal later: `Buffer::colors` already keeps colours on plain text.
 
-- 2026-12-23: keys overlay (`show_keys`, `:show-keys`; crates/orbit/src/keylog.rs) and dividers between stacked windows (branch keys-and-dividers, on top of real-terminal).
+- 2026-12-23: keys overlay (`show_keys`, `:show-keys`; crates/orbit/src/keylog.rs) and dividers between stacked windows (branch keys-and-dividers, on top of real-terminal). Later that day (Sam): the divider between stacked windows is an empty statusline (`ui.statusline`); side-by-side windows keep the line (`ui.window`).
 
 ## Next (follow-ups, none blocking)
 - Terminal: join lines the terminal wrapped when yanking; cursor shapes; focus reports
