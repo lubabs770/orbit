@@ -217,12 +217,21 @@ impl Agents {
     fn send(&mut self, ed: &mut Editor, buf: BufferId) -> Result<(), String> {
         let a = self.list.get_mut(&buf).ok_or("not an agent buffer")?;
         let b = ed.buffers.get(&buf).ok_or("agent buffer closed")?;
-        let (start, _) = b.marks.get(a.input).ok_or("agent buffer lost its input")?;
+        b.marks.get(a.input).ok_or("agent buffer lost its input")?;
         let (out, _) = b.marks.get(a.out).ok_or("agent buffer lost its place")?;
         let len = b.text.len_chars();
-        let text = b.text.slice(start..len).to_string().trim().to_string();
+        // Everything after the transcript, minus the `## you` header: text
+        // typed onto the header line itself (after <esc>, `i` lands there)
+        // counts too.
+        let tail = b.text.slice(out..len).to_string();
+        let tail = tail.trim_start();
+        let text = tail
+            .strip_prefix("## you")
+            .unwrap_or(tail)
+            .trim()
+            .to_string();
         if text.is_empty() {
-            return Ok(());
+            return Err("nothing to send: type your message after ## you".into());
         }
         // the input becomes part of the transcript; a fresh `## you` below
         let turn = format!("\n## you\n{text}\n\n## {}\n", a.name);
