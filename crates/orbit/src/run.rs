@@ -276,6 +276,8 @@ fn main_loop(app: &App) -> Result<(), String> {
     // each. Capped so a flood of output still shows.
     let mut next: Option<AppEvent> = None;
     let mut skipped = 0u32;
+    // `mouse` set while running takes effect at the next draw
+    let mut mouse_on = app.rt.editor.borrow().options.mouse;
     // Start language servers and git for files named on the command line
     // now, not at the first key press.
     app.poll();
@@ -283,6 +285,15 @@ fn main_loop(app: &App) -> Result<(), String> {
     loop {
         if dirty && (next.is_none() || skipped >= 32) {
             skipped = 0;
+            let mouse = app.rt.editor.borrow().options.mouse;
+            if mouse != mouse_on {
+                mouse_on = mouse;
+                let _ = if mouse {
+                    execute!(stdout(), EnableMouseCapture)
+                } else {
+                    execute!(stdout(), DisableMouseCapture)
+                };
+            }
             let now = Instant::now();
             let picker = app.picker_view();
             let keys = app.key_label();
