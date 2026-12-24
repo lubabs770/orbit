@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "orbit"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "alacritty_terminal",
  "ignore",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "regex",
  "ropey",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-lua"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "mlua",
  "orbit-core",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-tui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "orbit-core",
  "ratatui",

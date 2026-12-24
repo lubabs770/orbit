@@ -4,7 +4,7 @@
 # The binary goes to ~/.local/bin and its runtime to ~/.local/share/orbit
 # (where orbit looks for it). Settings:
 #   ORBIT_PREFIX=/usr/local   install somewhere else (prefix/bin, prefix/share)
-#   ORBIT_VERSION=v0.4.0      a given release instead of the latest
+#   ORBIT_VERSION=v0.5.0      a given release instead of the latest
 set -eu
 
 repo="https://github.com/lubabs770/orbit"
