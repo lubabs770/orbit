@@ -118,3 +118,28 @@ fn w_to_another_existing_file_asks_for_a_bang() {
     feed(&mut ed, &format!(":w! {}<ret>", b.display()));
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "aaa");
 }
+
+#[cfg(unix)]
+#[test]
+fn opening_a_named_pipe_is_refused_instead_of_blocking() {
+    let d = dir("fifo");
+    let f = d.join("fifo");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&f)
+        .status()
+        .unwrap()
+        .success());
+    let mut ed = editor("");
+    let err = ed.open(&f).unwrap_err();
+    assert!(err.to_string().contains("not a regular file"));
+}
+
+#[test]
+fn command_output_never_counts_as_unsaved() {
+    let mut ed = editor("");
+    let b = ed.new_buffer(orbit_core::Rope::from_str("x"), None);
+    let buf = ed.buffers.get_mut(&b).unwrap();
+    buf.kind = Some("output".into());
+    buf.modified = true;
+    assert!(!buf.unsaved());
+}

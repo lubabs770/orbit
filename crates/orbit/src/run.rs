@@ -238,6 +238,9 @@ fn main_loop(app: &App) -> Result<(), String> {
     let mut last_cursor: Option<(u16, u16)> = None;
     let mut pending_since: Option<Instant> = None;
     let mut dirty = true;
+    // Start language servers and git for files named on the command line
+    // now, not at the first key press.
+    app.poll();
 
     loop {
         if dirty {

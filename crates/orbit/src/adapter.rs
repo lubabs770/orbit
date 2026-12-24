@@ -380,9 +380,18 @@ pub fn open_path(rt: &Runtime, adapters: &RefCell<Adapters>, path: &str) -> Resu
         open_binary(rt, &abs, &text);
         return Ok(());
     }
-    rt.editor
+    let r = rt
+        .editor
         .borrow_mut()
-        .run_builtin("file.open", &vec![path.to_string()])
+        .run_builtin("file.open", &vec![path.to_string()]);
+    // not UTF-8 somewhere past the part `describe` looked at
+    if r.as_ref().is_err_and(|e| e.contains("UTF-8")) {
+        if let Some(text) = crate::picture::describe_anyway(&abs) {
+            open_binary(rt, &abs, &text);
+            return Ok(());
+        }
+    }
+    r
 }
 
 /// A file that isn't text: its description in a buffer with no path (so

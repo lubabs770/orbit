@@ -394,7 +394,9 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
             let mut starts = Vec::new();
             for (cmd, _, _) in cmds {
                 let out = ed.new_buffer(orbit_core::Rope::new(), None);
-                ed.buffers.get_mut(&out).unwrap().cwd = Some(cwd.clone());
+                let b = ed.buffers.get_mut(&out).unwrap();
+                b.cwd = Some(cwd.clone());
+                b.kind = Some("output".into());
                 ed.show_buffer(out);
                 let mark = ed.buffers.get_mut(&out).unwrap().marks.add(0, 0);
                 starts.push((out, mark, cmd));
@@ -1014,7 +1016,10 @@ fn run_command(
     let out = match existing {
         Some(b) => b,
         None => {
-            let b = ed.new_buffer(orbit_core::Rope::new(), Some(PathBuf::from("*run*")));
+            let b = ed.new_buffer(orbit_core::Rope::new(), None);
+            let buf = ed.buffers.get_mut(&b).expect("just made");
+            buf.title = Some("*run*".into());
+            buf.kind = Some("output".into());
             shell.borrow_mut().run_buffers.insert(src, b);
             b
         }

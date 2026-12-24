@@ -163,7 +163,10 @@ impl Buffer {
     /// Unsaved text that `:q` and closing should protect (a process
     /// transcript never counts).
     pub fn unsaved(&self) -> bool {
-        self.modified && self.kind.as_deref() != Some("binary") && !self.transcript()
+        // pictures and command output (`*run*`, `<space>!`) aren't yours to save
+        self.modified
+            && !matches!(self.kind.as_deref(), Some("binary" | "output"))
+            && !self.transcript()
     }
 
     /// Text a program wrote: no undo history, never "unsaved".
@@ -686,6 +689,10 @@ impl Editor {
             let id = b.id;
             self.show_buffer(id);
             return Ok(id);
+        }
+        // A pipe or device would block the editor on read, forever.
+        if std::fs::metadata(&path).is_ok_and(|m| !m.is_file()) {
+            return Err(std::io::Error::other("not a regular file"));
         }
         let text = match std::fs::File::open(&path) {
             Ok(f) => Rope::from_reader(std::io::BufReader::new(f))?,

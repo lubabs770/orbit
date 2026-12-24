@@ -209,7 +209,9 @@ impl App {
 
     pub fn open_files(&self, files: &[PathBuf]) {
         for f in files {
-            if f.is_dir() {
+            // folders, pictures and other files that aren't text go the
+            // same way as `:e`; a new file is made by the editor
+            if f.exists() {
                 let r =
                     crate::adapter::open_path(&self.rt, &self.adapters, &f.display().to_string());
                 if let Err(e) = r {
@@ -595,8 +597,10 @@ impl App {
             self.sync_terminals();
             return;
         }
+        // Terminals send CR for line breaks in a paste; the buffer wants LF.
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.rt
-            .as_command(|| self.rt.editor.borrow_mut().insert_text(text));
+            .as_command(|| self.rt.editor.borrow_mut().insert_text(&text));
     }
 
     pub fn mouse(&self, action: MouseAction) {

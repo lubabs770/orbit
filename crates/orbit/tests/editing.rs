@@ -151,3 +151,25 @@ fn auto_pairs_from_lua() {
     assert!(text(&a).starts_with("("), "{:?}", text(&a));
     assert!(a.rt.exec("orbit.pairs('x', '(')", "t").is_err());
 }
+
+#[test]
+fn a_terminal_paste_with_cr_line_breaks_inserts_lf() {
+    let app = app("");
+    app.paste("def f():\r    pass\r\nend\r");
+    assert_eq!(text(&app), "def f():\n    pass\nend\n");
+}
+
+#[test]
+fn a_file_named_on_the_command_line_that_isnt_text_is_described() {
+    let d = std::env::temp_dir().join(format!("orbit-cli-bin-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let big = d.join("big.txt");
+    let mut bytes = b"line of text\n".repeat(6000);
+    bytes.extend_from_slice(b"caf\xe9\n");
+    std::fs::write(&big, bytes).unwrap();
+    let app = app("");
+    app.open_files(&[big]);
+    let ed = app.rt.editor.borrow();
+    assert_eq!(ed.buffer().kind.as_deref(), Some("binary"));
+    assert!(ed.text().to_string().contains("not text"));
+}
