@@ -731,3 +731,14 @@ fn delete_and_yank_end_select_mode() {
     feed(&mut ed, "vd");
     assert_eq!(ed.mode, orbit_core::Mode::Normal);
 }
+
+#[test]
+fn recalling_history_drops_the_old_completions() {
+    let mut ed = editor("#[a|]#\nb\nc\n");
+    feed(&mut ed, ":3<ret>:file.<tab><A-p>");
+    let p = ed.prompt.as_ref().unwrap();
+    assert_eq!(p.input, "3");
+    assert!(p.matches.is_empty());
+    feed(&mut ed, "<tab>");
+    assert_eq!(ed.prompt.as_ref().unwrap().input, "3", "not the old list's next entry");
+}

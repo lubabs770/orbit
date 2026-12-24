@@ -1400,6 +1400,9 @@ impl Editor {
         }
         prompt.input = next.map_or_else(|| prompt.draft.clone(), |i| h[i].clone());
         prompt.hist = next;
+        // completions were for the text just replaced
+        prompt.matches.clear();
+        prompt.match_index = None;
         Dispatch::Handled
     }
 
