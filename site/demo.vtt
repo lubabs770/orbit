@@ -1,31 +1,46 @@
 WEBVTT
 
-00:00.000 --> 00:03.810
+00:00.000 --> 00:03.805
 alt-! runs the line. Its output is text in the file.
 
-00:03.810 --> 00:09.093
+00:03.805 --> 00:09.083
 | pipes the selection through a command.
 
-00:09.093 --> 00:12.373
+00:09.083 --> 00:12.364
 space f finds a file.
 
-00:12.373 --> 00:20.809
+00:12.364 --> 00:20.793
 % s selects every match. One edit changes them all.
 
-00:20.809 --> 00:25.553
+00:20.793 --> 00:24.309
+Git marks the lines you changed. ] g jumps to the next one.
+
+00:24.309 --> 00:28.816
+space g r puts a change back. The language server flags what that breaks.
+
+00:28.816 --> 00:31.727
+space g b shows who last changed a line.
+
+00:31.727 --> 00:37.116
+Completion comes from the language server. Tab takes it.
+
+00:37.116 --> 00:41.815
+K shows what a name is.
+
+00:41.815 --> 00:46.557
 space w v splits the window. Each side has its own file.
 
-00:25.553 --> 00:29.266
+00:46.557 --> 00:50.264
 space r runs the code block, using the file you just edited.
 
-00:29.266 --> 00:32.174
+00:50.264 --> 00:53.169
 space w s splits again, and - opens the folder as text.
 
-00:32.174 --> 00:37.636
+00:53.169 --> 00:58.934
 Edit a name, and :w renames the file.
 
-00:37.636 --> 00:39.343
+00:58.934 --> 01:00.638
 space w w moves between windows.
 
-00:39.343 --> 00:47.561
+01:00.638 --> 01:08.862
 space t previews the themes.

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Records the landing page's demo by typing into a real orbit in a pty.
 Writes site/demo.mp4, site/demo.png (poster) and site/demo.vtt (captions).
-Needs agg and ffmpeg (brew install agg ffmpeg).
+Needs agg and ffmpeg (brew install agg ffmpeg), and basedpyright on PATH
+(pip install basedpyright) for the language server scene.
 Run: python3 site/record.py [path/to/orbit] [--font-dir DIR_WITH_IBM_PLEX_MONO]"""
-import argparse, codecs, fcntl, json, os, pathlib, pty, select, shutil, struct
+import argparse, codecs, fcntl, json, os, pathlib, pty, re, select, shutil, struct
 import subprocess, sys, termios, time
 
 COLS, ROWS = 92, 22
@@ -32,6 +33,9 @@ class Box:
 
     def scale(self, by):
         return Box(self.width * by, self.height * by)
+
+    def half(self):
+        return self
 ''')
 (demo / "colors.py").write_text('INK = "#1c2233"\n')
 (demo / "old.py").write_text("")
@@ -41,21 +45,32 @@ class Box:
 ```py
 from shapes import Box
 badge = Box(3, 4)
-print(badge.area(), badge.scale(2).area())
+print(badge.area(), badge.half().area())
 ```
 """)
 config = tmp / "config/orbit"
 config.mkdir(parents=True)
 (config / "init.lua").write_text(
     'orbit.option.set("theme", "gruvbox")\n'
-    'orbit.option.set("git_blame_inline", false)\n'
+    # only real errors: the demo code has no type annotations
+    'orbit.lsp.languages.python.servers = { { name = "basedpyright",'
+    ' cmd = { "basedpyright-langserver", "--stdio" },'
+    ' settings = { basedpyright = { analysis = { typeCheckingMode = "basic" } } } } }\n'
 )
+server = shutil.which("basedpyright-langserver")
+assert server, "basedpyright-langserver is not on PATH"
 # HOME is the temp folder: nothing of yours can show up in the video
 env = {
-    "PATH": f"{os.path.dirname(os.path.realpath(sys.executable))}:/usr/bin:/bin",
+    "PATH": f"{os.path.dirname(os.path.realpath(sys.executable))}:{os.path.dirname(server)}:/usr/bin:/bin",
     "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(tmp), "SHELL": "/bin/sh", "LANG": "en_US.UTF-8",
     "TERM": "xterm-256color", "COLORTERM": "truecolor", "XDG_CONFIG_HOME": str(tmp / "config"),
 }
+
+git_env = {**env, "GIT_AUTHOR_NAME": "Ada", "GIT_AUTHOR_EMAIL": "ada@example.com",
+           "GIT_COMMITTER_NAME": "Ada", "GIT_COMMITTER_EMAIL": "ada@example.com",
+           "GIT_AUTHOR_DATE": "2026-12-14T12:00:00Z", "GIT_COMMITTER_DATE": "2026-12-14T12:00:00Z"}
+for cmd in (["init", "-qb", "main"], ["add", "."], ["commit", "-qm", "Boxes for the badge printer"]):
+    subprocess.run(["git", *cmd], cwd=demo, env=git_env, check=True)
 
 pid, fd = pty.fork()
 if pid == 0:
@@ -96,8 +111,8 @@ def cue(text):
     cues.append((time.time() - start, text))
 
 
-ESC, RET, ALT_RUN, DOWN = "\x1b", "\r", "\x1b!", "\x1b[B"
-NAMES = {ESC: "esc", RET: "enter", ALT_RUN: "alt-!", DOWN: "down", " ": "space"}
+ESC, RET, TAB, ALT_RUN, DOWN = "\x1b", "\r", "\t", "\x1b!", "\x1b[B"
+NAMES = {ESC: "esc", RET: "enter", TAB: "tab", ALT_RUN: "alt-!", DOWN: "down", " ": "space"}
 
 wait(1.0)
 first = time.time() - start  # the video starts here, with the file drawn
@@ -119,6 +134,26 @@ key("%", 0.7); key("s", 0.5); keys("width", 0.12); wait(0.7); key(RET, 1.2)
 key("c", 0.5); keys("across", 0.13); wait(0.5); key(ESC, 1.1)
 key(",", 0.3); keys(":w"); key(RET, 1.3)
 
+cue("Git marks the lines you changed. ] g jumps to the next one.")
+key("g", 0.1); key("g", 0.7)
+for _ in range(3):
+    key("]", 0.15); key("g", 0.75)
+
+cue("space g r puts a change back. The language server flags what that breaks.")
+key(" ", 0.25); key("g", 0.25); key("r", 2.6)
+key("u", 1.4)
+
+cue("space g b shows who last changed a line.")
+key("k", 0.4); key(" ", 0.25); key("g", 0.25); key("b", 2.0)
+
+cue("Completion comes from the language server. Tab takes it.")
+key("g", 0.1); key("e", 0.5); key("A", 0.5); keys(".sc", 0.25); wait(1.4)
+key(TAB, 0.6); keys("(0.5)", 0.12); wait(0.3); key(ESC, 0.6)
+
+cue("K shows what a name is.")
+key("F", 0.2); key("s", 0.5); key("K", 2.4); key(ESC, 0.4)
+keys(":w"); key(RET, 1.0)
+
 cue("space w v splits the window. Each side has its own file.")
 key(" ", 0.25); key("w", 0.25); key("v", 1.2)
 key(" ", 0.3); key("f", 0.6); keys("siz", 0.14); wait(0.5); key(RET, 1.2)
@@ -132,7 +167,7 @@ key(" ", 0.25); key("w", 0.25); key("s", 1.1)
 key("-", 1.3)
 
 cue("Edit a name, and :w renames the file.")
-key("g", 0.1); key("g", 0.6)
+key("g", 0.1); key("g", 0.4); key("j", 0.5)  # past .git/
 key("e", 0.5); key("c", 0.4); keys("palette", 0.12); wait(0.4); key(ESC, 0.6)
 keys(":w"); key(RET, 1.8)
 
@@ -172,9 +207,18 @@ def key_overlay():
 def render(name, rows, evs):
     """Events to a gif. Times are trimmed so that everything drawn before `first` is there at 0."""
     cast, gif = tmp / f"{name}.cast", tmp / f"{name}.gif"
+    # agg reads an underline colour (SGR 58) as other attributes, and draws white blocks: drop
+    # it. A sequence cut in two by a read waits for its other half.
+    clean, held = [], ""
+    for t, kind, data in evs:
+        data = held + data
+        held = m[0] if (m := re.search(r"\x1b(\[[\d;:?]*)?$", data)) else ""
+        data = data[:len(data) - len(held)]
+        data = re.sub(r"\x1b\[58[;:][\d;:]*m", "", data)
+        clean.append([t, kind, re.sub(r"\x1b\[4:[1-5]m", "\x1b[4m", data)])
     with cast.open("w") as f:
         f.write(json.dumps({"version": 2, "width": COLS, "height": rows}) + "\n")
-        for t, kind, data in evs:
+        for t, kind, data in clean:
             f.write(json.dumps([max(0.0, t - first), kind, data]) + "\n")
         f.write(json.dumps([end - first, "o", ""]) + "\n")
     font = ["--font-dir", args.font_dir] if args.font_dir else []
