@@ -181,6 +181,12 @@ Markdown, including code blocks inside Markdown.
 
 ## 9. Configuration
 
+**Recording a demo?** `:show-keys` (or `orbit.option.set("show_keys",
+true)`) shows the keys you press in a small label at the bottom right for a
+second. What you type into a terminal or process buffer is left out, since
+it may be a password; `enter`, `ctrl-c` and the like still show. Text typed
+anywhere else, the `:` prompt included, does show.
+
 Config is Lua, in `~/.config/orbit/init.lua` (`$XDG_CONFIG_HOME/orbit`,
 `%APPDATA%\orbit` on Windows).
 
@@ -265,7 +271,7 @@ once (at most one per CPU core; the rest wait their turn).
 
 Programs run through `$SHELL -c` with plain pipes, so they see `TERM=dumb`
 and `NO_COLOR=1` and print no colours. Interactive programs (a REPL, a
-server you talk to) go in a process buffer instead (below).
+server you talk to) go in a terminal or a process buffer (below).
 
 **Where output goes** is an option:
 
@@ -288,10 +294,40 @@ beside the source.
 **Hooks:** `orbit.on("job.finished", function(ev) ... end)` gets
 `ev.command`, `ev.code` and `ev.buffer` when a job ends.
 
+### Terminal
+
+`:term` opens your shell in a split; `:term htop` runs a program. It's a
+real terminal: colours, `Tab`, your shell's plugins, vim, htop and fzf all
+work, and it resizes with its window.
+
+While you type in it (`TRM` in the statusline) every key goes to the
+program, `Esc` included. One key is Orbit's:
+
+| Keys | What |
+| --- | --- |
+| `<C-\>` | normal mode: move, search and yank over the scrollback |
+| `i` (in normal mode) | back to typing |
+| mouse | the program's if it asked for it; else the wheel scrolls and dragging selects |
+
+From normal mode, `<C-w>w` goes to the next window. A terminal you aren't
+in stays live. In normal mode its text is a copy from when you got there:
+nothing you change in it reaches the program. Lines the terminal wrapped
+stay split when you yank them.
+
+`exit` closes a shell's window. After `:term <command>`, the output stays
+as text with an `[exited N]` line. `:bc` stops the program.
+
+To use another key, or open a terminal with one:
+
+```lua
+orbit.option.set("terminal_escape", "<F2>")
+orbit.keymap.set("normal", "<space>T", "terminal.open", { desc = "terminal" })
+```
+
 ### Process buffers and REPLs
 
-`:term python3` (or `:proc`, or `:term` alone for your shell) runs a
-program in a buffer in a split. The buffer is ordinary text: search it,
+`:proc python3` runs a line-based program (a REPL, a server) as editable
+text instead, in a split. The buffer is ordinary text: search it,
 select it, yank from it. Everything after the program's last output is
 your input line.
 
@@ -326,14 +362,8 @@ cursor codes and keeps the text; a progress bar that redraws its line
 shows only its last state. On Windows the program gets pipes for now, so
 some REPLs need their interactive flag (`python -i`).
 
-Programs see `TERM=dumb` and `INSIDE_ORBIT=1`. Shell plugins that redraw
-the line as you type (zsh autopair, syntax highlighting, autosuggestions)
-garble a process buffer the way they garble Emacs's shell; skip them in
-your shell config:
-
-```sh
-[[ -n $INSIDE_ORBIT ]] || source ~/.zsh/plugins/autopair.zsh
-```
+Programs see `TERM=dumb` and `INSIDE_ORBIT=1`. For your shell, use `:term`:
+plugins that redraw the line as you type garble a process buffer.
 
 ### Editable listings: folders and branches
 
@@ -643,4 +673,5 @@ unsaved) and `:recover-clear` deletes them.
 | `orbit ctl` finds nothing | run it from a shell started inside Orbit, or pass `--socket` |
 | Can't find `runtime/` | set `ORBIT_RUNTIME=/path/to/orbit/runtime` |
 | `:w` in a folder says "already exists" | two lines have the same name, or the new name is taken: nothing was overwritten |
-| A shell in `:term` shows garbled lines | a line-redrawing plugin: skip it when `INSIDE_ORBIT` is set (section 10) |
+| A shell in `:proc` shows garbled lines | use `:term`, a real terminal |
+| `<C-\>` does nothing in a terminal | something outside Orbit takes it: set `terminal_escape` (section 10) |

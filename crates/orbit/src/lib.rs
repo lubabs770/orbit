@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod ctl;
 pub mod git;
 pub mod jobs;
+pub mod keylog;
 pub mod lsp;
 pub mod mcp;
 pub mod picker;
@@ -19,6 +20,7 @@ pub mod recovery;
 pub mod rpc;
 pub mod run;
 pub mod shell;
+pub mod terminal;
 pub mod zoxide;
 
 use std::path::Path;

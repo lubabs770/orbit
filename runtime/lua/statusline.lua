@@ -3,8 +3,14 @@
 -- entries in orbit.statusline.left / orbit.statusline.right.
 local short = { normal = "NOR", insert = "INS", select = "SEL" }
 
-local function mode()
+-- Typing goes to the program in this window.
+local function in_terminal(view)
+  return orbit.mode.get() == "insert" and view:buffer():kind() == "terminal"
+end
+
+local function mode(view)
   local m = orbit.mode.get()
+  if in_terminal(view) then return { text = " TRM ", style = "ui.statusline.mode" } end
   return { text = " " .. (short[m] or m:sub(1, 3):upper()) .. " ", style = "ui.statusline.mode" }
 end
 
@@ -32,6 +38,9 @@ local function branch(view)
 end
 
 local function position(view)
+  if in_terminal(view) then
+    return { text = " " .. orbit.option.get("terminal_escape") .. ": normal mode ", style = "ui.statusline.hint" }
+  end
   local buf = view:buffer()
   local line, col = buf:offset_to_pos(view:cursor())
   -- column in characters, not bytes

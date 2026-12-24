@@ -251,6 +251,8 @@ pub struct Server {
     rx: Receiver<Incoming>,
     conns: HashMap<u64, SyncSender<String>>,
     subscribers: Vec<u64>,
+    /// Called before each request is answered.
+    pub before_request: Option<Box<dyn Fn()>>,
 }
 
 impl Server {
@@ -288,6 +290,7 @@ impl Server {
             rx,
             conns: HashMap::new(),
             subscribers: Vec::new(),
+            before_request: None,
         })
     }
 
@@ -305,6 +308,9 @@ impl Server {
                 }
                 Incoming::Closed(id) => self.drop_conn(id),
                 Incoming::Request { conn, line } => {
+                    if let Some(f) = &self.before_request {
+                        f();
+                    }
                     let (id, out) = match serde_json::from_str::<Request>(&line) {
                         Ok(req) => {
                             let r = handle(rt, &req);

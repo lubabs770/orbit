@@ -72,6 +72,7 @@ added later.
 local buf = orbit.buffer.current()     -- or orbit.buffer.get(id)
 orbit.buffer.list()
 buf.id, buf:path(), buf:name(), buf:language(), buf:modified()
+buf:kind()   -- nil for a file; "terminal", "process", "agent"...
 buf:line_count(), buf:len()            -- len in bytes
 buf:text()                             -- whole text
 buf:line(n)                            -- line n, without the newline
@@ -98,7 +99,7 @@ orbit.option.get("which_key_delay_ms")   -- 400
 `theme`, `theme_background` (`"terminal"` or a colour), `which_key`,
 `which_key_delay_ms`, `panel_max_height` (rows for the which-key and
 completion panel, 12), `output_split` (`"below" "right"`: where command
-output and `:term` open), `zoxide` (look up folder names with zoxide, on), `line_numbers` (`"absolute" "relative" "off"`),
+output and `:term` open), `show_keys` (the keys overlay, off), `terminal_escape` (`"<C-\\>"`: the key that leaves a terminal for normal mode), `zoxide` (look up folder names with zoxide, on), `line_numbers` (`"absolute" "relative" "off"`),
 `soft_wrap`, `buffer_tabs`, `picker_backend` (`"nucleo" "fzf"`), `cursor_trail`, `cursor_trail_len`, `cursor_trail_ms`,
 `mouse`, `tab_width`, `scrolloff`, `shell_output` (`"inline" "buffer"
 "buffer-background" "replace"`), `shell_stream`, `diagnostics` (`"sign" "default" "inline"`),
@@ -145,6 +146,12 @@ Commands: `surround.add`, `surround.delete`, `surround.replace`,
 `surround.select_inside`, `surround.select_around`, `surround.match`,
 `git.next_hunk`, `git.prev_hunk`, `git.reset_hunk`, `git.blame_line`,
 `git.blame`, `git.refresh`.
+
+## Terminals
+
+Command: `terminal.open [command]` (default: your shell). While its program
+runs, `buf:text()` is what the terminal held when you last went to normal
+mode there; `orbit ctl read` always gets the current text.
 
 ## Process buffers
 ```lua

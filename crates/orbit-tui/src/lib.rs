@@ -7,5 +7,5 @@ pub mod render;
 pub mod trail;
 
 pub use ratatui;
-pub use render::{draw, Frame, PickerView};
+pub use render::{draw, draw_keys, Frame, PickerView};
 pub use trail::Trail;
