@@ -537,6 +537,9 @@ pub struct Editor {
     pub popup: Option<crate::diagnostics::Popup>,
     pub events: Vec<EditorEvent>,
     pub messages: Vec<Message>,
+    /// How many messages existed at the last key press: older ones are
+    /// history (`:messages`), no longer shown in the statusline.
+    pub messages_seen: usize,
     pub options: Options,
     pub theme: crate::theme::Theme,
     pub should_quit: bool,
@@ -580,6 +583,7 @@ impl Editor {
             events: Vec::new(),
             popup: None,
             messages: Vec::new(),
+            messages_seen: 0,
             options: Options::default(),
             theme: crate::theme::Theme::terminal(None),
             should_quit: false,
@@ -1018,6 +1022,14 @@ impl Editor {
         self.messages.last()
     }
 
+    /// The message to show in the statusline: one that arrived since the
+    /// last key press.
+    pub fn current_message(&self) -> Option<&Message> {
+        self.messages
+            .last()
+            .filter(|_| self.messages.len() > self.messages_seen)
+    }
+
     /// Runs a native command (inside an undo group) and restores invariants.
     /// Runs the built-in `name` even if something replaced it.
     pub fn run_builtin(&mut self, name: &str, args: &Args) -> Result<(), String> {
@@ -1046,6 +1058,7 @@ impl Editor {
 
     /// Translates a key into an action; doesn't run commands itself.
     pub fn handle_key(&mut self, key: Key) -> Dispatch {
+        self.messages_seen = self.messages.len();
         if let Some(cmd) = self.await_char.take() {
             return match key.code {
                 KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt => Dispatch::Run {

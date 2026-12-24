@@ -657,3 +657,17 @@ fn enter_in_a_crlf_file_types_crlf() {
         "one\r\nnew\r\ntwo\r\n"
     );
 }
+
+#[test]
+fn a_message_shows_until_the_next_key() {
+    let mut ed = editor("#[o|]#ne\n");
+    feed(&mut ed, "p");
+    assert_eq!(ed.current_message().unwrap().text, "nothing to paste");
+    feed(&mut ed, "i");
+    assert!(ed.current_message().is_none());
+    assert_eq!(
+        ed.last_message().unwrap().text,
+        "nothing to paste",
+        "kept for :messages"
+    );
+}

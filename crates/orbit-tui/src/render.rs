@@ -400,17 +400,19 @@ fn draw_status(buf: &mut Buffer, r: Rect, f: &Frame, base: Style) {
             .map_or(st, |sc| st.patch(style(th.get(sc))));
         x = text(buf, x, r.y, max, t, s);
     }
-    // a message, if any, after the left segments
-    if let Some(m) = f.editor.messages.last() {
+    // a message, if any, after the left segments; it never covers the
+    // right-hand ones (line:column)
+    let right_w: u16 = f.statusline.1.iter().map(|(t, _)| t.width() as u16).sum();
+    if let Some(m) = f.editor.current_message() {
         let scope = if m.level == orbit_core::editor::Level::Error {
             "error"
         } else {
             "info"
         };
         let first = m.text.lines().next().unwrap_or("");
-        x = text(buf, x + 2, r.y, max, first, st.patch(style(th.get(scope))));
+        let room = max.saturating_sub(right_w + 1).max(x + 2);
+        x = text(buf, x + 2, r.y, room, first, st.patch(style(th.get(scope))));
     }
-    let right_w: u16 = f.statusline.1.iter().map(|(t, _)| t.width() as u16).sum();
     let mut rx = max.saturating_sub(right_w).max(x + 1);
     for (t, scope) in &f.statusline.1 {
         let s = scope
