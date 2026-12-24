@@ -123,6 +123,9 @@ impl App {
         }
         // --clean leaves your zoxide database alone too
         ed.options.zoxide = !opts.clean;
+        // every animation frame crosses the network: off unless init.lua
+        // turns it back on
+        ed.options.cursor_trail = !crate::clipboard::over_ssh();
         let rt = Runtime::new(Rc::new(RefCell::new(ed))).map_err(|e| e.to_string())?;
         let mut theme_dirs = Vec::new();
         if let (false, Some(c)) = (opts.clean, &opts.config_dir) {

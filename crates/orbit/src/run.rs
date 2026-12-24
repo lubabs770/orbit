@@ -271,12 +271,18 @@ fn main_loop(app: &App) -> Result<(), String> {
     let mut last_cursor: Option<(u16, u16)> = None;
     let mut pending_since: Option<Instant> = None;
     let mut dirty = true;
+    // An event already waiting is handled before the next draw: keys
+    // typed or pasted fast (or over a slow link) cost one frame, not one
+    // each. Capped so a flood of output still shows.
+    let mut next: Option<AppEvent> = None;
+    let mut skipped = 0u32;
     // Start language servers and git for files named on the command line
     // now, not at the first key press.
     app.poll();
 
     loop {
-        if dirty {
+        if dirty && (next.is_none() || skipped >= 32) {
+            skipped = 0;
             let now = Instant::now();
             let picker = app.picker_view();
             let keys = app.key_label();
@@ -313,7 +319,13 @@ fn main_loop(app: &App) -> Result<(), String> {
                 trail: Some(&trail),
                 now,
             };
-            terminal
+            // one frame shows at once, not row by row (terminals without
+            // the mode ignore it)
+            let _ = orbit_tui::ratatui::crossterm::queue!(
+                terminal.backend_mut(),
+                orbit_tui::ratatui::crossterm::terminal::BeginSynchronizedUpdate
+            );
+            let drawn = terminal
                 .draw(|f| {
                     let area = f.area();
                     info = draw(f.buffer_mut(), area, &frame);
@@ -321,7 +333,12 @@ fn main_loop(app: &App) -> Result<(), String> {
                         draw_keys(f.buffer_mut(), &info, &ed, keys);
                     }
                 })
-                .map_err(|e| e.to_string())?;
+                .map(|_| ());
+            let _ = execute!(
+                terminal.backend_mut(),
+                orbit_tui::ratatui::crossterm::terminal::EndSynchronizedUpdate
+            );
+            drawn.map_err(|e| e.to_string())?;
             let rect = |r: orbit_tui::ratatui::layout::Rect| orbit_core::Rect {
                 x: r.x,
                 y: r.y,
@@ -336,7 +353,8 @@ fn main_loop(app: &App) -> Result<(), String> {
             if resized {
                 app.sync_terminals();
             }
-            if let (Some(prev), Some(cur)) = (last_cursor, info.cursor) {
+            let trail_on = app.rt.editor.borrow().options.cursor_trail;
+            if let (Some(prev), Some(cur), true) = (last_cursor, info.cursor, trail_on) {
                 if prev != cur {
                     trail.on_cursor_move(prev, cur, now);
                 }
@@ -351,7 +369,10 @@ fn main_loop(app: &App) -> Result<(), String> {
         let animating = trail.active(Instant::now());
         let waiting_which_key = pending_since.is_some() && app.rt.editor.borrow().options.which_key;
         let tick = app.next_tick();
-        let msg = if let (Some(due), false) = (tick, animating || waiting_which_key) {
+        let msg = if let Some(m) = next.take() {
+            skipped += 1;
+            Some(m)
+        } else if let (Some(due), false) = (tick, animating || waiting_which_key) {
             match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
                 Ok(m) => Some(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -456,5 +477,6 @@ fn main_loop(app: &App) -> Result<(), String> {
         }
         drop(ed);
         let _ = stdout().flush();
+        next = rx.try_recv().ok();
     }
 }

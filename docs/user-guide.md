@@ -85,8 +85,15 @@ The mouse works too: click to place the cursor, drag to select, scroll.
 | `<space>y`, `<space>p`, `<space>P` | system clipboard copy, paste after, before |
 
 The system clipboard uses `pbcopy`/`pbpaste` on macOS, `wl-copy`, `xclip`
-or `xsel` on Linux, and `clip.exe` on Windows. Over SSH, copying falls back
-to the terminal's OSC 52 clipboard if no tool is found.
+or `xsel` on Linux, and `clip.exe` on Windows; with none of those it uses
+the terminal's OSC 52 clipboard.
+
+Over SSH (`SSH_CONNECTION` or `SSH_TTY` set) copying goes through OSC 52
+first, so it reaches the clipboard of the machine you sit at, not the
+server's. Your own clipboard can't be read back that way: paste it with
+your terminal (Cmd-V, Ctrl-Shift-V); `<space>p` pastes what Orbit last
+copied. Inside tmux, OSC 52 needs `set -g set-clipboard on`. The cursor
+trail starts off over SSH (`orbit.option.set("cursor_trail", true)` brings it back).
 
 ### Pairs and surround
 
