@@ -183,6 +183,28 @@ impl App {
                 let _ = rt.exec_file(&init);
             }
         }
+        // checked once everything is loaded: init.lua may bind a key
+        // before defining its command or mode
+        {
+            let mut ed = rt.editor.borrow_mut();
+            let bad: Vec<String> = ed
+                .keymaps
+                .bindings()
+                .into_iter()
+                .filter_map(|(mode, keys, cmd)| {
+                    if !ed.mode_exists(&mode) {
+                        Some(format!("keymap: {keys} is bound in unknown mode {mode:?}"))
+                    } else if ed.commands.get(&cmd).is_none() {
+                        Some(format!("keymap: {keys} ({mode}) runs unknown command {cmd:?}"))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for b in bad {
+                ed.error(b);
+            }
+        }
         let app = App {
             rt,
             host,
