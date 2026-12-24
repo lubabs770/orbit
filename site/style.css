@@ -68,7 +68,6 @@ p { margin: 0 0 1rem; }
 .keys { display: grid; grid-template-columns: minmax(9rem, 14rem) 1fr; gap: 1.1rem 2.5rem; margin: 2rem 0 0; }
 .keys dt { font-weight: 600; color: var(--select); }
 .keys dd { margin: 0; max-width: 34rem; }
-.soon { max-width: 38rem; margin: 2.5rem 0 0; }
 
 /* code blocks */
 pre.code {

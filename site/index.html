@@ -48,8 +48,12 @@
     <dd>Run any line as a command, pipe selections through one, or run the whole file. Output streams into the buffer as text.</dd>
     <dt>REPLs and runbooks</dt>
     <dd>Python or Node in a buffer you can send code to. Code blocks in markdown run in place.</dd>
+    <dt>Terminal</dt>
+    <dd>A real terminal in a split, for your shell, vim or htop.</dd>
+    <dt>AI</dt>
+    <dd>Edit a selection by asking Claude, OpenAI or a local model, and talk to coding agents in a buffer.</dd>
     <dt>Folders and branches</dt>
-    <dd>Both open as text. Edit a name to rename it, delete a line to delete it, and <code>:w</code> applies the lot.</dd>
+    <dd>Both open as text. Edit a name to rename it, delete a line to delete it, and <code>:w</code> applies the lot. Folders show permissions, owner, size and dates beside each name; <code>(</code> hides them.</dd>
     <dt>Pickers</dt>
     <dd>Fuzzy search for files, buffers, symbols, references, diagnostics and themes.</dd>
     <dt>Editing</dt>
@@ -59,27 +63,13 @@
     <dt>Themes</dt>
     <dd>36 ported from Helix, plus one that uses your terminal's own colors.</dd>
     <dt>Language support</dt>
-    <dd>Highlighting for Rust, Python, Lua, Markdown, JSON and TOML. Settings for nine languages' servers, plus formatters and linters: install the ones you want and Orbit finds them. <code>orbit --health</code> lists what's missing.</dd>
+    <dd>Highlighting for fifteen languages, including Rust, Python, Go, TypeScript and C. Settings for nine languages' servers, plus formatters and linters: install the ones you want and Orbit finds them. <code>orbit --health</code> lists what's missing.</dd>
     <dt>Scripting</dt>
     <dd>A Lua API, <code>orbit ctl</code> for scripts, and <code>orbit mcp</code> for coding agents.</dd>
-    <dt>Crash recovery</dt>
-    <dd>Unsaved buffers are kept if Orbit crashes. <code>:recover</code> brings them back.</dd>
-  </dl>
-  <h3 class="soon">In the next release</h3>
-  <p class="muted">Already in the source, not yet in the download.</p>
-  <dl class="keys">
-    <dt>Terminal</dt>
-    <dd>A real terminal in a split, for your shell, vim or htop.</dd>
-    <dt>AI</dt>
-    <dd>Edit a selection by asking Claude, OpenAI or a local model, and talk to coding agents in a buffer.</dd>
-    <dt>File details</dt>
-    <dd>Folders show permissions, owner, size and dates beside each name. <code>(</code> hides them.</dd>
     <dt>Over SSH</dt>
-    <dd>Copying reaches the clipboard on your own machine, and static builds run on any Linux, ARM included.</dd>
-    <dt>More languages</dt>
-    <dd>Highlighting for ten more, including Go, TypeScript and C.</dd>
-    <dt>Safer saving</dt>
-    <dd><code>:w</code> won't overwrite a file that changed on disk, and closing the terminal keeps your unsaved work for <code>:recover</code>.</dd>
+    <dd><code>orbit ssh host</code> opens Orbit on another machine. Copying reaches the clipboard on your own machine, and static builds run on any Linux, ARM included.</dd>
+    <dt>Safe saving</dt>
+    <dd><code>:w</code> won't overwrite a file that changed on disk. Unsaved buffers are kept if Orbit crashes or the terminal closes; <code>:recover</code> brings them back.</dd>
   </dl>
 </section>
 
