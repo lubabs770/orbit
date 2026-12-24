@@ -1,0 +1,31 @@
+WEBVTT
+
+00:00.000 --> 00:03.810
+alt-! runs the line. Its output is text in the file.
+
+00:03.810 --> 00:09.093
+| pipes the selection through a command.
+
+00:09.093 --> 00:12.373
+space f finds a file.
+
+00:12.373 --> 00:20.809
+% s selects every match. One edit changes them all.
+
+00:20.809 --> 00:25.553
+space w v splits the window. Each side has its own file.
+
+00:25.553 --> 00:29.266
+space r runs the code block, using the file you just edited.
+
+00:29.266 --> 00:32.174
+space w s splits again, and - opens the folder as text.
+
+00:32.174 --> 00:37.636
+Edit a name, and :w renames the file.
+
+00:37.636 --> 00:39.343
+space w w moves between windows.
+
+00:39.343 --> 00:47.561
+space t previews the themes.

@@ -20,7 +20,7 @@
   <nav>
     <a href="/guide">Docs</a>
     <a href="/examples">Examples</a>
-    <a href="https://github.com/lubabs770/orbit">GitHub</a>
+    <a class="gh" href="https://github.com/lubabs770/orbit"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>GitHub</a>
   </nav>
 </header>
 
@@ -29,35 +29,42 @@
   <h1>Orbit</h1>
   <p class="lede">A terminal text editor where the shell and the buffer merge. Select, then act, with as many cursors as you like, and change any of it in Lua.</p>
 
-  <div class="editor" role="img" aria-label="An Orbit buffer: the line 'ls crates' was run as a shell command and its output appeared on the lines below it.">
-<pre><span class="ln"><span class="n">1</span><span class="c"># thursday</span></span><span class="ln"><span class="n">2</span></span><span class="ln"><span class="n">3</span><span class="sel">ls crate</span><span class="cur">s</span></span><span class="stream"><span class="ln out-line"><span class="n">4</span><span class="out">orbit</span></span><span class="ln out-line"><span class="n">5</span><span class="out">orbit-core</span></span><span class="ln out-line"><span class="n">6</span><span class="out">orbit-lua</span></span><span class="ln out-line"><span class="n">7</span><span class="out">orbit-tui</span></span><span class="ln out-line"><span class="n">8</span></span><span class="ln out-line"><span class="n">9</span><span>git log --oneline -1</span></span></span></pre>
-    <div class="status"><span class="mode">NOR</span><span>notes.md</span><span class="right">3:9</span></div>
-  </div>
+  <figure class="demo">
+    <video src="/demo.mp4" poster="/demo.png" width="1544" height="892" muted loop playsinline controls preload="metadata" aria-label="A recording of Orbit: running a shell command inside a file, sorting its output, editing five matches at once, splitting the window, running a code block, renaming a file by editing its folder, and previewing themes.">
+      <track kind="metadata" src="/demo.vtt" default>
+    </video>
+    <figcaption>Orbit 0.4.0, recorded in a terminal.</figcaption>
+  </figure>
 </div>
 
 <section>
   <div class="prose">
-    <h2>What it does</h2>
-    <p>Every key runs a named command, and <code>:</code> runs any of them by name. These are the ones that make Orbit different.</p>
+    <h2>What it comes with</h2>
+    <p>All of this is in the download. There is no plugin manager and nothing to set up first.</p>
   </div>
   <dl class="keys">
-    <dt><kbd>x</kbd> <kbd>s</kbd> <kbd>C</kbd></dt>
-    <dd>Select lines, every match of a regex, or add a cursor below. Then delete, change, or pipe them all at once.</dd>
-    <dt><kbd>alt-!</kbd></dt>
-    <dd>Run the line as a shell command. Its output streams into the buffer underneath, as text you can edit, search, and run again.</dd>
-    <dt><kbd>|</kbd></dt>
-    <dd>Pipe each selection through a command and put the result in its place: <code>sort</code>, <code>jq .</code>, anything.</dd>
-    <dt><kbd>-</kbd></dt>
-    <dd>Open a folder as text. Change a name to rename the file, delete a line to delete it, add one to create it. <code>:w</code> applies the lot.</dd>
-    <dt><kbd>:term</kbd></dt>
-    <dd>A REPL, a dev server or a shell in a buffer. Send it the line or selection you're on.</dd>
-    <dt><kbd>space r</kbd></dt>
-    <dd>In markdown, run the code block under the cursor. Its output goes in a block below, folded when it's long.</dd>
-    <dt><kbd>space i</kbd> <kbd>space c</kbd></dt>
-    <dd>Rewrite each selection with an instruction to Claude, OpenAI or a local model, or open a coding agent in a buffer. Nothing is sent until you press one.</dd>
-    <dt><kbd>K</kbd> <kbd>gd</kbd> <kbd>gr</kbd></dt>
-    <dd>Language servers, formatters and linters, found on your PATH. <code>orbit --health</code> lists what it found.</dd>
+    <dt>Shell</dt>
+    <dd>Run any line as a command, pipe selections through one, or run the whole file. Output streams into the buffer as text.</dd>
+    <dt>REPLs and runbooks</dt>
+    <dd>Python, Node or a shell in a buffer you can send code to. Code blocks in markdown run in place.</dd>
+    <dt>Folders and branches</dt>
+    <dd>Both open as text. Edit a name to rename it, delete a line to delete it, and <code>:w</code> applies the lot.</dd>
+    <dt>Pickers</dt>
+    <dd>Fuzzy search for files, buffers, symbols, references, diagnostics and themes.</dd>
+    <dt>Editing</dt>
+    <dd>Multiple cursors, surround, auto-pairs, folds, splits, floating windows, and an undo tree that keeps every branch.</dd>
+    <dt>Git</dt>
+    <dd>Changed lines in the gutter, blame, and a key to put a change back.</dd>
+    <dt>Themes</dt>
+    <dd>36 ported from Helix, plus one that uses your terminal's own colors.</dd>
+    <dt>Language support</dt>
+    <dd>Highlighting for Rust, Python, Lua, Markdown, JSON and TOML. Settings for nine languages' servers, plus formatters and linters: install the ones you want and Orbit finds them. <code>orbit --health</code> lists what's missing.</dd>
+    <dt>Scripting</dt>
+    <dd>A Lua API, <code>orbit ctl</code> for scripts, and <code>orbit mcp</code> for coding agents.</dd>
+    <dt>Crash recovery</dt>
+    <dd>Unsaved buffers are kept if Orbit crashes. <code>:recover</code> brings them back.</dd>
   </dl>
+  <p class="muted soon">Already in the source, and coming in the next release: AI edits with Claude, OpenAI or a local model, coding agents in a buffer, and highlighting for ten more languages, including Go, TypeScript and C.</p>
 </section>
 
 <section>
@@ -107,6 +114,15 @@ end)</pre>
 </div>
 
 <script>
+const video = document.querySelector(".demo video");
+const caption = document.querySelector(".demo figcaption");
+video.textTracks[0].mode = "hidden";
+video.textTracks[0].addEventListener("cuechange", (e) => {
+  const cue = e.target.activeCues[0];
+  if (cue) caption.textContent = cue.text;
+});
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) video.play().catch(() => {});
+
 for (const b of document.querySelectorAll(".cmd button")) {
   b.addEventListener("click", async () => {
     try {
