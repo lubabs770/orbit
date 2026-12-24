@@ -36,6 +36,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD":/w -w /w rust:1-alpine sh -euc '
             apk add --no-cache build-base perl make linux-headers >/dev/null
+            # LuaJIT on ARM calls __clear_cache, which lives in libgcc
+            case ${{ matrix.target }} in aarch64-*) export RUSTFLAGS="-C link-arg=-lgcc" ;; esac
             cargo build --release --locked -p orbit --target ${{ matrix.target }}
             chown -R '"$(id -u):$(id -g)"' target'
           bin=target/${{ matrix.target }}/release/orbit
