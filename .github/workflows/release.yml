@@ -42,7 +42,7 @@ jobs:
             chown -R '"$(id -u):$(id -g)"' target'
           bin=target/${{ matrix.target }}/release/orbit
           file "$bin"
-          file "$bin" | grep -Eq "static(-pie)? linked" || { echo "not static"; exit 1; }
+          file "$bin" | grep -Eq "static(ally|-pie)? linked" || { echo "not static"; exit 1; }
           "$bin" --version
       - name: Package
         shell: bash
