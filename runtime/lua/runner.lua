@@ -21,6 +21,17 @@ orbit.runner = {
   php = "php {file}",
 }
 
+-- Compiled languages: build next to the file, run, then delete the binary.
+if package.config:sub(1, 1) ~= "\\" then
+  local build = function(compiler)
+    return compiler .. " {file} -o {file}.bin && {file}.bin; s=$?; rm -f {file}.bin; exit $s"
+  end
+  orbit.runner.c = build("cc")
+  for _, ext in ipairs({ "cpp", "cc", "cxx" }) do
+    orbit.runner[ext] = build("c++")
+  end
+end
+
 local windows = package.config:sub(1, 1) == "\\"
 
 local function quote(s)

@@ -425,3 +425,27 @@ fn undoing_hidden_output_keeps_the_cursor() {
         "cursor stayed near {before}, got {after}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn runner_compiles_and_runs_c_then_removes_the_binary() {
+    if orbit::lsp::which("cc").is_none() {
+        return; // no compiler on this machine
+    }
+    let app = app("");
+    let f = open_file(
+        &app,
+        "hello.c",
+        "#include <stdio.h>\nint main(void) { puts(\"hi from c\"); return 0; }\n",
+    );
+    feed(&app, "<space>r");
+    wait(&app);
+    assert_eq!(buffer_named(&app, "*run*").as_deref(), Some("hi from c\n"));
+    let leftovers: Vec<_> = std::fs::read_dir(f.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".orbit-run"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    let _ = std::fs::remove_dir_all(f.parent().unwrap());
+}
