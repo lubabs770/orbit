@@ -128,14 +128,25 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
     // which-key panel above it
     let mut edit_h = area.height - 1;
     if let Some(items) = f.which_key.as_ref().filter(|i| !i.is_empty()) {
-        let colw = items
+        let longest = items
             .iter()
             .map(|(k, d)| k.width() + d.width() + 4)
             .max()
             .unwrap_or(10) as u16;
-        let cols = (area.width / colw.max(1)).max(1);
-        let rows = (items.len() as u16).div_ceil(cols);
         let cap = ed.options.panel_max_height.max(2);
+        // Columns as wide as the longest entry, unless that hides entries
+        // past the height cap: then more, narrower columns (descriptions
+        // cut short) so every key shows.
+        let fit_rows = cap.min(edit_h.saturating_sub(1)).saturating_sub(1).max(1);
+        let mut cols = (area.width / longest.max(1)).max(1);
+        let need = (items.len() as u16).div_ceil(fit_rows);
+        // (the `:` list scrolls to its highlight instead)
+        let completing = ed.prompt.as_ref().is_some_and(|p| !p.matches.is_empty());
+        if need > cols && !completing {
+            cols = need.min(area.width / 16).max(cols);
+        }
+        let colw = (area.width / cols).max(1);
+        let rows = (items.len() as u16).div_ceil(cols);
         let h = (rows + 1).min(cap).min(edit_h.saturating_sub(1));
         edit_h -= h;
         let panel = Rect::new(area.x, area.y + edit_h, area.width, h);
@@ -1094,6 +1105,29 @@ mod tests {
             r[6]
         );
         assert!(r[7].starts_with(" NOR "));
+    }
+
+    #[test]
+    fn which_key_shows_every_key_within_the_height_cap() {
+        let mut ed = editor("#[a|]#");
+        ed.pending_keys = orbit_core::Key::parse_seq("<space>").unwrap();
+        let items: Vec<(String, String)> = (b'a'..=b'x')
+            .map(|c| {
+                (
+                    (c as char).to_string(),
+                    "a fairly long description of it".into(),
+                )
+            })
+            .collect();
+        let buf = render(&ed, 120, 40, Some(items));
+        let all = rows(&buf).join("\n");
+        for c in b'a'..=b'x' {
+            assert!(
+                all.contains(&format!(" {}  a fairly", c as char)),
+                "{} missing:\n{all}",
+                c as char
+            );
+        }
     }
 
     #[test]
