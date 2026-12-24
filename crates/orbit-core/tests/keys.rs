@@ -510,8 +510,8 @@ fn tab_completes_commands_at_the_colon_prompt() {
     assert_eq!(p(&ed).matches.len(), 1);
     feed(&mut ed, "<esc>");
     // command names too, not only the short words
-    feed(&mut ed, ":file.sa<tab>");
-    assert_eq!(p(&ed).input, "file.save ");
+    feed(&mut ed, ":file.ope<tab>");
+    assert_eq!(p(&ed).input, "file.open ");
 }
 
 #[test]
