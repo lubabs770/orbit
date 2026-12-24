@@ -483,9 +483,13 @@ impl Syntax {
                 Some(&i) => {
                     let (_, old, pattern) = out[i];
                     let generic = |n: &str| n == "variable";
-                    if (pattern <= m.pattern_index || generic(name))
-                        && !(generic(old) && !generic(name))
-                    {
+                    // specific beats generic; otherwise the earlier pattern
+                    let keep_old = if generic(old) != generic(name) {
+                        generic(name)
+                    } else {
+                        pattern <= m.pattern_index
+                    };
+                    if keep_old {
                         continue;
                     }
                     out[i] = (range, name, m.pattern_index);

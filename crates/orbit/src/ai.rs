@@ -331,7 +331,16 @@ impl Usage {
             let orbit: Table = rt.lua.globals().get("orbit").ok()?;
             let ai: Table = orbit.get("ai").ok()?;
             let prices: Table = ai.get("prices").ok()?;
-            let p: Table = prices.get(self.model.as_str()).ok()?;
+            // a reply may name a dated id (`m1-20260101`): the longest
+            // price key it starts with
+            let p: Table = prices.get(self.model.as_str()).ok().or_else(|| {
+                prices
+                    .pairs::<String, Table>()
+                    .flatten()
+                    .filter(|(k, _)| !k.is_empty() && self.model.starts_with(k.as_str()))
+                    .max_by_key(|(k, _)| k.len())
+                    .map(|(_, t)| t)
+            })?;
             p.get(i).ok()
         };
         if let (Some(pin), Some(pout)) = (price(1), price(2)) {

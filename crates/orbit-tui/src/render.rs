@@ -333,7 +333,7 @@ fn wrap(line: &str, width: usize) -> Vec<String> {
     for word in line.split(' ') {
         let row = rows.last_mut().unwrap();
         let room = width.saturating_sub(row.width());
-        if !row.is_empty() && word.width() + 1 <= room {
+        if !row.is_empty() && word.width() < room {
             row.push(' ');
             row.push_str(word);
             continue;

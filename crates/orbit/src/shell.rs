@@ -118,6 +118,8 @@ enum Target {
 
 struct Slot {
     mark: u64,
+    /// The range had text when the job started (not a bare insert point).
+    had_text: bool,
     out: String,
     err: String,
     result: Option<Result<i32, String>>,
@@ -418,7 +420,8 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
         let cmd = t.slice(range.0..range.1).to_string();
         // two bare cursors on one line mean that line once; real
         // selections each run, even side by side on one line
-        if !cmd.trim().is_empty() && !(bare && cmds.iter().any(|c| c.2 == last_line)) {
+        let same_line_again = bare && cmds.iter().any(|c| c.2 == last_line);
+        if !cmd.trim().is_empty() && !same_line_again {
             cmds.push((cmd, range, last_line));
         }
     }
@@ -463,6 +466,7 @@ fn run_line(rt: &Runtime, shell: &RefCell<Shell>, placement: &str) -> Result<(),
             let mut cmd_list = Vec::new();
             for (cmd, (s, e), _) in cmds {
                 slots.push(Slot {
+                    had_text: e > s,
                     mark: ed.buffer_mut().marks.add(s, e),
                     out: String::new(),
                     err: String::new(),
@@ -713,6 +717,7 @@ fn collect(rt: &Runtime, shell: &RefCell<Shell>, command: &str, mode: Mode) -> R
     for (s, e) in ranges {
         let input = text.slice(s..e).to_string();
         slots.push(Slot {
+            had_text: e > s,
             mark: ed.buffer_mut().marks.add(s, e),
             out: String::new(),
             err: String::new(),
@@ -888,6 +893,7 @@ fn ai_start(
         );
         let value: serde_json::Value = serde_json::from_str(&json).expect("we made it");
         slots.push(Slot {
+            had_text: e > s,
             mark: ed.buffers.get_mut(&target).expect("exists").marks.add(s, e),
             out: String::new(),
             err: String::new(),
@@ -1602,6 +1608,12 @@ impl App {
                 let Some((from, to)) = ed.buffers[&bt.buf].marks.get(s.mark) else {
                     continue;
                 };
+                // an AI rewrite whose text you deleted while it ran: the
+                // reply has nothing left to replace
+                if bt.ai.is_some() && !bt.ask && s.had_text && from == to {
+                    notes.push("selection deleted meanwhile: reply dropped".into());
+                    continue;
+                }
                 match &s.result {
                     Some(Ok(0)) if s.out.len() + s.err.len() <= MAX_OUTPUT => {
                         let mut out = s.out.clone();
