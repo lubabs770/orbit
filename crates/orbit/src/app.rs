@@ -38,6 +38,7 @@ pub struct App {
     pub lsp: Rc<RefCell<crate::lsp::Lsp>>,
     pub git: Rc<RefCell<crate::git::Git>>,
     pub procs: Rc<RefCell<crate::process::Procs>>,
+    pub terminals: Rc<RefCell<crate::terminal::Terminals>>,
     pub adapters: Rc<RefCell<crate::adapter::Adapters>>,
     pub agents: Rc<RefCell<crate::agent::Agents>>,
     /// When to ask for ghost text, after typing stops (`orbit.ai.ghost`).
@@ -110,6 +111,7 @@ impl App {
             .chain(crate::lsp::COMMANDS)
             .chain(crate::git::COMMANDS)
             .chain(crate::process::COMMANDS)
+            .chain(crate::terminal::COMMANDS)
             .chain(crate::adapter::COMMANDS)
             .chain(crate::agent::COMMANDS)
         {
@@ -134,6 +136,8 @@ impl App {
         let lsp = Rc::new(RefCell::new(crate::lsp::Lsp::default()));
         let git = Rc::new(RefCell::new(crate::git::Git::default()));
         let procs = Rc::new(RefCell::new(crate::process::Procs::default()));
+        let terminals = crate::terminal::Terminals::new(opts.palette);
+        let terminals = Rc::new(RefCell::new(terminals));
         crate::git::lua_api(&rt).map_err(|e| e.to_string())?;
         crate::process::lua_api(&rt, &procs).map_err(|e| e.to_string())?;
         {
@@ -152,11 +156,13 @@ impl App {
         {
             let (host, shell, lsp, git) = (host.clone(), shell.clone(), lsp.clone(), git.clone());
             let (procs, adapters, agents) = (procs.clone(), adapters.clone(), agents.clone());
+            let terminals = terminals.clone();
             rt.set_host(Rc::new(move |rt, name, args| {
                 crate::shell::run(rt, &shell, name, args)
                     .or_else(|| crate::agent::run(rt, &agents, name, args))
                     .or_else(|| crate::adapter::run(rt, &adapters, name, args))
                     .or_else(|| crate::process::run(rt, &procs, name, args))
+                    .or_else(|| crate::terminal::run(rt, &terminals, name, args))
                     .or_else(|| crate::git::run(rt, &git, name))
                     .or_else(|| crate::lsp::run(rt, &lsp, &host, &shell, name, args))
                     .unwrap_or_else(|| run_host(rt, &host, name, args))
@@ -178,6 +184,7 @@ impl App {
             lsp,
             git,
             procs,
+            terminals,
             adapters,
             agents,
             ghost_due: Default::default(),
@@ -220,8 +227,29 @@ impl App {
     }
 
     pub fn handle_key(&self, key: Key) {
+        self.route_key(key);
+        self.sync_terminals();
+    }
+
+    /// Terminals' screens and text follow the mode and the focus.
+    pub fn sync_terminals(&self) {
+        self.terminals
+            .borrow_mut()
+            .sync(&mut self.rt.editor.borrow_mut());
+    }
+
+    fn route_key(&self, key: Key) {
         if self.host.borrow().picker.is_some() {
             self.picker_key(key);
+            return;
+        }
+        let typing = self.terminals.borrow().typing(&self.rt.editor.borrow());
+        if let Some(buf) = typing {
+            if crate::terminal::is_escape(&self.rt.editor.borrow(), &key) {
+                self.go(None, orbit_core::Mode::Normal);
+            } else {
+                self.terminals.borrow_mut().key(buf, &key);
+            }
             return;
         }
         if self.popup_key(&key) {
@@ -287,6 +315,53 @@ impl App {
         }
         drop(ed);
         self.after_key(&key, was_open);
+    }
+
+    /// Changes the mode, after focusing `view` if given.
+    fn go(&self, view: Option<orbit_core::ViewId>, mode: orbit_core::Mode) {
+        self.rt.as_command(|| {
+            let mut ed = self.rt.editor.borrow_mut();
+            if let Some(v) = view.filter(|v| *v != ed.focus) {
+                // what you were typing elsewhere ends here
+                ed.set_mode(orbit_core::Mode::Normal);
+                ed.focus = v;
+            }
+            ed.set_mode(mode);
+        });
+    }
+
+    /// A mouse event over a live terminal; `false` if it wasn't.
+    pub fn terminal_mouse(&self, m: crate::terminal::Mouse) -> bool {
+        use crate::terminal::MouseResult;
+        if self.host.borrow().picker.is_some() || self.rt.editor.borrow().prompt.is_some() {
+            return false;
+        }
+        let r = self
+            .terminals
+            .borrow_mut()
+            .mouse(&self.rt.editor.borrow(), &m);
+        match r {
+            None => return false,
+            Some(MouseResult::Done) => {}
+            Some(MouseResult::Focus) => self.go(Some(m.view), orbit_core::Mode::Insert),
+            Some(MouseResult::Select { line, col }) => {
+                self.go(Some(m.view), orbit_core::Mode::Normal);
+                self.sync_terminals(); // the text to select in
+                let top = self.rt.editor.borrow().view().scroll.0;
+                self.mouse(MouseAction::Click {
+                    view: m.view,
+                    line,
+                    col,
+                });
+                self.mouse(MouseAction::Drag {
+                    view: m.view,
+                    line: top + m.row as usize,
+                    col: m.col as usize,
+                });
+            }
+        }
+        self.sync_terminals();
+        true
     }
 
     /// When the run loop should call [`App::tick`] (ghost text is due).
@@ -402,6 +477,14 @@ impl App {
         if p {
             self.rt.fire_events();
         }
+        let t = self
+            .terminals
+            .borrow_mut()
+            .poll(&mut self.rt.editor.borrow_mut());
+        if t {
+            self.rt.fire_events();
+        }
+        self.sync_terminals();
         let g = self
             .agents
             .borrow_mut()
@@ -409,7 +492,7 @@ impl App {
         if g {
             self.rt.fire_events();
         }
-        let a = self.poll_jobs() || p || g;
+        let a = self.poll_jobs() || p || g || t;
         let b = self.poll_lsp();
         self.git.borrow_mut().sync(&self.rt);
         let c = self.git.borrow_mut().poll(&self.rt);
@@ -469,11 +552,29 @@ impl App {
             p.input.push_str(&one_line);
             return;
         }
+        let typing = self.terminals.borrow().typing(&self.rt.editor.borrow());
+        if let Some(buf) = typing {
+            self.terminals.borrow_mut().paste(buf, text);
+            self.sync_terminals();
+            return;
+        }
         self.rt
             .as_command(|| self.rt.editor.borrow_mut().insert_text(text));
     }
 
     pub fn mouse(&self, action: MouseAction) {
+        // a click elsewhere leaves the terminal you were typing in
+        if let MouseAction::Click { view, .. } = action {
+            let typing = self.terminals.borrow().typing(&self.rt.editor.borrow());
+            if typing.is_some() {
+                self.go(Some(view), orbit_core::Mode::Normal);
+            }
+        }
+        self.mouse_action(action);
+        self.sync_terminals();
+    }
+
+    fn mouse_action(&self, action: MouseAction) {
         let mut ed = self.rt.editor.borrow_mut();
         match action {
             MouseAction::Click { view, line, col } | MouseAction::Drag { view, line, col } => {

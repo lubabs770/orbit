@@ -17,6 +17,7 @@ nucleo-matcher.workspace = true
 ignore.workspace = true
 regex.workspace = true
 trash = "5"
+alacritty_terminal.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

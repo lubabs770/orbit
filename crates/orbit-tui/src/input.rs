@@ -68,6 +68,17 @@ pub enum MouseAction {
     },
 }
 
+/// The view under the pointer, and the cell in it.
+pub fn cell_at(
+    ev: &MouseEvent,
+    views: &[(ViewId, ratatui::layout::Rect, (usize, usize))],
+) -> Option<(ViewId, u16, u16)> {
+    let (v, r, _) = views.iter().rev().find(|(_, r, _)| {
+        ev.column >= r.x && ev.column < r.x + r.width && ev.row >= r.y && ev.row < r.y + r.height
+    })?;
+    Some((*v, ev.column - r.x, ev.row - r.y))
+}
+
 /// `views`: each view's text area (after the gutter) and its scroll.
 pub fn to_mouse(
     ev: MouseEvent,

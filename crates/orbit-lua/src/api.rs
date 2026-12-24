@@ -467,6 +467,13 @@ fn set_option(e: &mut Editor, name: &str, v: Value) -> mlua::Result<()> {
         "which_key" => o.which_key = as_bool(&v)?,
         "which_key_delay_ms" => o.which_key_delay_ms = as_int(&v)?.max(0) as u64,
         "panel_max_height" => o.panel_max_height = as_int(&v)?.clamp(2, 1000) as u16,
+        "terminal_escape" => {
+            let s = as_str(&v)?;
+            if orbit_core::Key::parse_seq(&s).map_or(true, |k| k.len() != 1) {
+                return Err(err("terminal_escape: one key, like \"<C-\\\\>\""));
+            }
+            o.terminal_escape = s;
+        }
         "zoxide" => o.zoxide = as_bool(&v)?,
         "output_split" => {
             let s = as_str(&v)?;
@@ -545,6 +552,7 @@ fn get_option(lua: &Lua, e: &Editor, name: &str) -> mlua::Result<Value> {
         "which_key_delay_ms" => Value::Integer(o.which_key_delay_ms as i64),
         "panel_max_height" => Value::Integer(o.panel_max_height as i64),
         "output_split" => s(&o.output_split)?,
+        "terminal_escape" => s(&o.terminal_escape)?,
         "zoxide" => Value::Boolean(o.zoxide),
         "line_numbers" => s(match o.line_numbers {
             LineNumbers::Absolute => "absolute",
@@ -651,6 +659,10 @@ impl UserData for BufferHandle {
                 }
                 Ok(out)
             })
+        });
+        // nil for a file; "terminal", "process", "agent"...
+        methods.add_method("kind", |_, this, ()| {
+            this.with(|e| Ok(e.buffers[&this.id].kind.clone()))
         });
         methods.add_method("modified", |_, this, ()| {
             this.with(|e| Ok(e.buffers[&this.id].modified))

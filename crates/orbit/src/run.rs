@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orbit_tui::input::{to_key, to_mouse};
+use orbit_tui::input::{cell_at, to_key, to_mouse};
 use orbit_tui::ratatui::backend::CrosstermBackend;
 use orbit_tui::ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -97,6 +97,41 @@ pub fn run(files: &[PathBuf], clean: bool) -> Result<(), String> {
     }
 }
 
+fn terminal_mouse(
+    ev: &event::MouseEvent,
+    views: &[(
+        orbit_core::ViewId,
+        orbit_tui::ratatui::layout::Rect,
+        (usize, usize),
+    )],
+) -> Option<crate::terminal::Mouse> {
+    use crate::terminal::MouseKind;
+    use event::{KeyModifiers, MouseButton, MouseEventKind as K};
+    let n = |b| match b {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+    };
+    let (view, col, row) = cell_at(ev, views)?;
+    Some(crate::terminal::Mouse {
+        view,
+        col,
+        row,
+        kind: match ev.kind {
+            K::Down(b) => MouseKind::Down(n(b)),
+            K::Up(b) => MouseKind::Up(n(b)),
+            K::Drag(b) => MouseKind::Drag(n(b)),
+            K::Moved => MouseKind::Move,
+            K::ScrollUp => MouseKind::Scroll(true),
+            K::ScrollDown => MouseKind::Scroll(false),
+            _ => return None,
+        },
+        shift: ev.modifiers.contains(KeyModifiers::SHIFT),
+        alt: ev.modifiers.contains(KeyModifiers::ALT),
+        ctrl: ev.modifiers.contains(KeyModifiers::CONTROL),
+    })
+}
+
 fn main_loop(app: &App) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<AppEvent>();
 
@@ -142,6 +177,14 @@ fn main_loop(app: &App) -> Result<(), String> {
             }
         }));
     }
+    {
+        let term_tx = std::sync::Mutex::new(tx.clone());
+        app.terminals.borrow_mut().set_wake(Arc::new(move || {
+            if let Ok(t) = term_tx.lock() {
+                let _ = t.send(AppEvent::Socket);
+            }
+        }));
+    }
     let wake_tx = std::sync::Mutex::new(tx.clone());
     let mut server = match Server::start(
         &endpoint,
@@ -151,7 +194,14 @@ fn main_loop(app: &App) -> Result<(), String> {
             }
         }),
     ) {
-        Ok(s) => {
+        Ok(mut s) => {
+            // `orbit ctl` reads a terminal's text, not its cells
+            let (terminals, rt) = (app.terminals.clone(), app.rt.clone());
+            s.before_request = Some(Box::new(move || {
+                terminals
+                    .borrow_mut()
+                    .sync_text(&mut rt.editor.borrow_mut());
+            }));
             // Children (shells, agents) find this instance through
             // ORBIT_SOCKET; only set once something is really listening.
             std::env::set_var("ORBIT_SOCKET", &endpoint);
@@ -232,14 +282,30 @@ fn main_loop(app: &App) -> Result<(), String> {
                     info = draw(f.buffer_mut(), area, &frame);
                 })
                 .map_err(|e| e.to_string())?;
+            let rect = |r: orbit_tui::ratatui::layout::Rect| orbit_core::Rect {
+                x: r.x,
+                y: r.y,
+                w: r.width,
+                h: r.height,
+            };
+            let views: Vec<_> = info.views.iter().map(|(v, r, _)| (*v, rect(*r))).collect();
+            let mut area = rect(terminal.get_frame().area());
+            area.h = area.h.saturating_sub(1); // the statusline
+            let resized = app.terminals.borrow_mut().resize(&ed, area, &views);
             drop(ed);
+            if resized {
+                app.sync_terminals();
+            }
             if let (Some(prev), Some(cur)) = (last_cursor, info.cursor) {
                 if prev != cur {
                     trail.on_cursor_move(prev, cur, now);
                 }
             }
             last_cursor = info.cursor.or(last_cursor);
-            dirty = false;
+            dirty = resized;
+            if dirty {
+                continue;
+            }
         }
 
         let animating = trail.active(Instant::now());
@@ -288,7 +354,10 @@ fn main_loop(app: &App) -> Result<(), String> {
                     }
                 }
                 AppEvent::Input(Event::Mouse(m)) => {
-                    if let Some(action) = to_mouse(m, &info.views) {
+                    let term = terminal_mouse(&m, &info.views);
+                    if term.is_some_and(|t| app.terminal_mouse(t)) {
+                        // the program's, or its scrollback's
+                    } else if let Some(action) = to_mouse(m, &info.views) {
                         app.mouse(action);
                     }
                 }

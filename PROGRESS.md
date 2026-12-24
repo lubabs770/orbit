@@ -125,7 +125,10 @@ Plan: docs/superpowers/plans/2026-12-21-orbit-m1-core-editor.md (M1, 13 tasks)
 - 2026-12-22: repo made public (Sam). Docs site (mdBook from docs/, `.github/workflows/docs.yml`) at https://lubabs770.github.io/orbit/. v0.4.0 (M1–M4) published from main (46c0d53) with Linux and Windows builds from CI; GitHub had no macOS arm64 runner, so the macOS build was made locally from the tag (rustc 1.95, minos 11.0, same archive layout) and uploaded. CI is green on all three OSes again (first real run since billing: fixed a clippy lint on Rust 1.100, Windows `\\?\` paths in the folder adapter, two tests that assumed bash). M5 (AI) merged 2026-12-22 (Sam): #8 m5a, #9 m5b, #10 m5c. Still owed: one manual run against the real Anthropic API; v0.5.0 not tagged.
 - M5 (AI): decided 2026-12-22 (decision log in docs/superpowers/specs/M5-proposal.md; all as recommended except 6: a real selection sends only itself). M5a (providers, keys, `<space>i`, `<space>I`, `*ai-log*`, prompt history): PR #8. M5b (virtual text, ghost text): PR #9, base m5a. M5c (ACP agent buffers, `<space>c`): branch m5c, stacked on m5b. All reviewed by opus and fixed; none merged.
 
+- 2026-12-23: real terminal (branch real-terminal): `:term` runs programs in a full emulator (`alacritty_terminal`; crates/orbit/src/terminal.rs), replacing M4 decision 1 for `:term` only (Sam). `:proc`, `<space>e` and runbooks keep the editable process buffers. Sam may want an editable terminal later: `Buffer::colors` already keeps colours on plain text.
+
 ## Next (follow-ups, none blocking)
+- Terminal: join lines the terminal wrapped when yanking; cursor shapes; focus reports
 - M4 gaps: a pty line over ~1 KB to a program in canonical mode is cut short; runbook sessions and process buffers are Unix-only (Windows uses pipes, no pty); `env` adapter needs a setenv API; a runbook run is two undo steps; folds don't come back on undo
 - SIGTERM/SIGHUP should save unsaved buffers like a panic does (needs a signal handler)
 - File picker: stream the walk from a thread instead of a 400 ms cap
