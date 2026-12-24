@@ -685,3 +685,27 @@ fn closing_a_window_goes_back_to_the_one_you_came_from() {
     feed(&mut ed, ":q<ret>");
     assert_eq!(ed.focus, came_from);
 }
+
+#[test]
+fn soft_wrap_scrolls_by_rows_so_the_cursor_shows() {
+    let long = "word ".repeat(200); // 1000 columns: 25 rows at width 40
+    let mut ed = editor(&format!("#[f|]#irst\n{long}\ntail 1\ntail 2\n"));
+    ed.options.soft_wrap = true;
+    feed(&mut ed, "ge");
+    let view = ed.focus;
+    let area = orbit_core::Rect {
+        x: 0,
+        y: 0,
+        w: 40,
+        h: 10,
+    };
+    ed.ensure_cursor_visible(view, area);
+    assert!(
+        ed.views[&view].scroll.0 >= 2,
+        "scroll {:?}",
+        ed.views[&view].scroll
+    );
+    feed(&mut ed, "gg");
+    ed.ensure_cursor_visible(view, area);
+    assert_eq!(ed.views[&view].scroll.0, 0);
+}

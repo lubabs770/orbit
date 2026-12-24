@@ -1553,8 +1553,37 @@ impl Editor {
                 l
             };
             let top = crate::fold::shown(&spans, v.scroll.0);
-            let (highest, lowest) = (back(off), back(h - 1 - off));
-            v.scroll.0 = top.clamp(lowest, highest);
+            let w = area.w as usize;
+            if self.options.soft_wrap && w > 0 {
+                // a wrapped line takes several rows: count them, so the
+                // cursor's row (not just its line) stays on screen
+                let tab = self.options.tab_width as usize;
+                let t = buf.text.slice(..);
+                let rows_of = |l: usize| {
+                    let end = crate::movement::line_end(t, l);
+                    crate::movement::display_col(t, end, tab).div_ceil(w).max(1)
+                };
+                let cur_row = col / w;
+                let mut top = top.min(back(off));
+                // ponytail: scroll is a line number, so a single line longer
+                // than the window can't show its end; a row offset if needed
+                loop {
+                    let mut rows = cur_row;
+                    let mut l = top;
+                    while l < line {
+                        rows += rows_of(l);
+                        l = crate::fold::next_shown(&spans, l);
+                    }
+                    if rows + off < h || top >= line {
+                        break;
+                    }
+                    top = crate::fold::next_shown(&spans, top);
+                }
+                v.scroll.0 = top;
+            } else {
+                let (highest, lowest) = (back(off), back(h - 1 - off));
+                v.scroll.0 = top.clamp(lowest, highest);
+            }
         }
         let w = area.w as usize;
         if !self.options.soft_wrap && w > 8 {
