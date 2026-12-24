@@ -143,3 +143,20 @@ fn command_output_never_counts_as_unsaved() {
     buf.modified = true;
     assert!(!buf.unsaved());
 }
+
+#[test]
+fn coming_back_to_a_buffer_resumes_where_the_cursor_was() {
+    let d = dir("resume");
+    let (a, b) = (d.join("a.txt"), d.join("b.txt"));
+    std::fs::write(&a, "one\ntwo\nthree\n").unwrap();
+    std::fs::write(&b, "bee\n").unwrap();
+    let mut ed = editor("");
+    ed.open(&a).unwrap();
+    feed(&mut ed, "jj");
+    let before = ed.selection().clone();
+    ed.open(&b).unwrap();
+    ed.open(&a).unwrap();
+    assert_eq!(ed.selection(), &before);
+    feed(&mut ed, ":bn<ret>:bn<ret>");
+    assert_eq!(ed.selection(), &before);
+}

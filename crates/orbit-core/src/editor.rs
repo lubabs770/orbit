@@ -82,6 +82,9 @@ pub struct Buffer {
     /// When the file was last read or written by Orbit, to notice changes
     /// another program made before `:w` overwrites them.
     pub disk_mtime: Option<std::time::SystemTime>,
+    /// Where the last window to leave this buffer had its cursor and
+    /// scroll, so coming back (`:bn`, `:e`, after `gd`) resumes there.
+    pub left_at: Option<(Selection, (usize, usize))>,
 }
 
 /// What a terminal shows right now (see `terminal.rs` in the app).
@@ -647,6 +650,7 @@ impl Editor {
                 screen: None,
                 colors: Vec::new(),
                 disk_mtime: None,
+                left_at: None,
             },
         );
         self.events.push(EditorEvent::BufferOpened { buffer: id });
@@ -720,16 +724,28 @@ impl Editor {
 
     /// Shows `buffer` in the focused view.
     pub fn show_buffer(&mut self, buffer: BufferId) {
-        let sel = self
+        let (old, old_sel, old_scroll) = {
+            let v = self.view();
+            (v.buffer, v.selection.clone(), v.scroll)
+        };
+        if old == buffer {
+            self.finish_command();
+            return;
+        }
+        if let Some(b) = self.buffers.get_mut(&old) {
+            b.left_at = Some((old_sel, old_scroll));
+        }
+        let (sel, scroll) = self
             .views
             .values()
             .find(|v| v.buffer == buffer && v.id != self.focus)
-            .map(|v| v.selection.clone())
-            .unwrap_or_else(|| Selection::single(0, 0));
+            .map(|v| (v.selection.clone(), v.scroll))
+            .or_else(|| self.buffers.get(&buffer).and_then(|b| b.left_at.clone()))
+            .unwrap_or_else(|| (Selection::single(0, 0), (0, 0)));
         let view = self.view_mut();
         view.buffer = buffer;
         view.selection = sel;
-        view.scroll = (0, 0);
+        view.scroll = scroll;
         self.finish_command();
     }
 
