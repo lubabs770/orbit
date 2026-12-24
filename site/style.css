@@ -41,6 +41,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--cursor); outlin
 .gh svg { width: 1.15em; height: 1.15em; margin-right: 0.4em; vertical-align: -0.2em; }
 .top nav a:hover, .top nav a[aria-current] { color: var(--paper); }
 .wordmark { font: 600 1.125rem var(--mono); color: var(--paper); text-decoration: none; letter-spacing: -0.01em; }
+.wordmark img { margin-right: 0.5em; vertical-align: -0.45em; }
 
 /* hero */
 .hero { padding: 5rem 0 4rem; }
@@ -49,6 +50,7 @@ h1 {
   letter-spacing: -0.045em;
   margin: 0 0 1.5rem;
 }
+.icon { display: block; margin: 0 0 1.5rem; }
 .lede { font-size: 1.375rem; line-height: 1.45; color: var(--paper); margin: 0 0 3rem; max-width: 34rem; }
 
 /* the recording */
