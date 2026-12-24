@@ -59,6 +59,11 @@ const HOST_COMMANDS: &[(&str, &str)] = &[
     ("lua.eval", "run Lua: lua.eval <code>"),
     ("lua.source", "run a Lua file: lua.source <path>"),
     ("messages", "show all messages in a buffer"),
+    (
+        "preview.show",
+        "preview a file or folder in a window: preview.show <path>",
+    ),
+    ("preview.close", "close the preview window"),
     ("clipboard.yank", "copy selections to the system clipboard"),
     (
         "clipboard.paste_after",
@@ -295,6 +300,20 @@ impl App {
         self.sync_terminals();
     }
 
+    /// Esc or q in a preview window closes it.
+    fn preview_key(&self, key: &Key) -> bool {
+        let mut ed = self.rt.editor.borrow_mut();
+        let close = (*key == Key::code(KeyCode::Esc) || *key == Key::char('q'))
+            && ed.mode == orbit_core::Mode::Normal
+            && ed.pending_keys.is_empty()
+            && ed.prompt.is_none()
+            && ed.buffer().kind.as_deref() == Some("preview");
+        if close {
+            close_preview(&mut ed);
+        }
+        close
+    }
+
     /// Notes a key for the overlay, before it changes what's on screen.
     fn log_key(&self, key: &Key) {
         use crate::keylog::As;
@@ -351,7 +370,7 @@ impl App {
                 .or_else(|| {
                     crate::agent::key_command(&self.agents.borrow(), &self.rt.editor.borrow(), &key)
                 });
-        if crate::adapter::key(&self.rt, &self.adapters, &key) {
+        if self.preview_key(&key) || crate::adapter::key(&self.rt, &self.adapters, &key) {
             return;
         }
         if let Some(cmd) = proc_cmd {
@@ -883,6 +902,37 @@ fn run_host(
                 Some(Picker::new(PickerKind::Buffers(ids), "buffers", names));
             Ok(())
         }
+        "preview.show" => {
+            let path = crate::adapter::absolute(arg.trim());
+            let text = orbit_core::Rope::from_str(&preview_text(&path));
+            let mut ed = rt.editor.borrow_mut();
+            close_preview(&mut ed); // one at a time
+            let lang = if path.is_file() {
+                orbit_core::syntax::LanguageId::detect(&path, &text)
+            } else {
+                None
+            };
+            let id = ed.new_buffer(orbit_core::Rope::new(), None);
+            let b = ed.buffers.get_mut(&id).expect("just made");
+            b.syntax = lang.and_then(|l| orbit_core::syntax::Syntax::new(l, &text));
+            b.text = text;
+            b.kind = Some("preview".into());
+            b.title = Some(path.display().to_string());
+            b.cwd = path.parent().map(Path::to_path_buf);
+            let view = ed.alloc_view_for(id);
+            let parent = ed.focus;
+            ed.layout.open_float(
+                parent,
+                orbit_core::layout::FloatRect::centered(80, 80),
+                view,
+            );
+            ed.focus = view;
+            Ok(())
+        }
+        "preview.close" => {
+            close_preview(&mut rt.editor.borrow_mut());
+            Ok(())
+        }
         "messages" => {
             let mut ed = rt.editor.borrow_mut();
             let text: String = ed
@@ -956,6 +1006,89 @@ fn run_host(
         }
         other => Err(format!("{other}: not available")),
     }
+}
+
+/// Closes preview windows and drops their buffers, keeping the focus
+/// where it was unless it was on one.
+fn close_preview(ed: &mut Editor) {
+    let previews: Vec<_> = ed
+        .views
+        .iter()
+        .filter(|(_, v)| {
+            ed.buffers.get(&v.buffer).and_then(|b| b.kind.as_deref()) == Some("preview")
+        })
+        .map(|(id, v)| (*id, v.buffer))
+        .collect();
+    let keep = ed.focus;
+    for (view, buf) in previews {
+        ed.focus = view;
+        let _ = ed.close_view();
+        ed.buffers.remove(&buf);
+    }
+    if ed.views.contains_key(&keep) {
+        ed.focus = keep;
+    }
+}
+
+/// What a preview window shows: a text file's start, a folder's names,
+/// or what a picture or other binary is.
+fn preview_text(path: &Path) -> String {
+    const LINES: usize = 500;
+    if path.is_dir() {
+        let mut names: Vec<(bool, String)> = std::fs::read_dir(path)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| {
+                        (
+                            !e.path().is_dir(),
+                            e.file_name().to_string_lossy().into_owned(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        if names.is_empty() {
+            return "(empty folder)\n".into();
+        }
+        return names
+            .into_iter()
+            .map(|(file, n)| {
+                if file {
+                    format!("{n}\n")
+                } else {
+                    format!("{n}/\n")
+                }
+            })
+            .collect();
+    }
+    if let Some(t) = crate::picture::describe(path) {
+        return t;
+    }
+    use std::io::Read;
+    let mut head = Vec::new();
+    match std::fs::File::open(path) {
+        Ok(f) => {
+            let _ = f.take(256 * 1024).read_to_end(&mut head);
+        }
+        Err(e) => return format!("{}: {e}\n", path.display()),
+    }
+    let text = match std::str::from_utf8(&head) {
+        Ok(t) => t,
+        // cut mid-character at the 256 KB mark
+        Err(e) if e.valid_up_to() + 4 >= head.len() => {
+            std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or("")
+        }
+        Err(_) => {
+            return crate::picture::describe_anyway(path)
+                .unwrap_or_else(|| format!("{}: not text\n", path.display()))
+        }
+    };
+    let mut out: String = text.split_inclusive('\n').take(LINES).collect();
+    if out.len() < text.len() {
+        out.push_str("\n… (the rest isn't shown; <ret> in the folder opens it)\n");
+    }
+    out
 }
 
 #[cfg(test)]

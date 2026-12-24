@@ -330,7 +330,33 @@ fn item_at_cursor(rt: &Runtime, l: &Listing) -> (String, String) {
     let ed = rt.editor.borrow();
     let b = ed.buffer();
     let t = b.text.slice(..);
-    let line = t.char_to_line(ed.selection().primary().cursor(t));
+    item_at_line(b, l, t.char_to_line(ed.selection().primary().cursor(t)))
+}
+
+/// The items on every line the selections cover, the primary's first.
+fn items_selected(ed: &orbit_core::Editor, l: &Listing) -> Vec<(String, String)> {
+    let b = ed.buffer();
+    let t = b.text.slice(..);
+    let sel = ed.selection();
+    let p = sel.primary_index();
+    let mut ranges = sel.ranges().to_vec();
+    ranges.swap(0, p);
+    let mut lines: Vec<usize> = Vec::new();
+    for r in ranges {
+        let first = t.char_to_line(r.from());
+        let last = t.char_to_line(r.to().saturating_sub(1).max(r.from()));
+        for line in first..=last {
+            let empty = t.line(line).len_chars() <= 1;
+            if !lines.contains(&line) && !empty {
+                lines.push(line);
+            }
+        }
+    }
+    lines.into_iter().map(|n| item_at_line(b, l, n)).collect()
+}
+
+fn item_at_line(b: &orbit_core::editor::Buffer, l: &Listing, line: usize) -> (String, String) {
+    let t = b.text.slice(..);
     let start = t.line_to_char(line);
     let text = t
         .line(line)
@@ -384,7 +410,7 @@ pub fn key(rt: &Runtime, adapters: &RefCell<Adapters>, key: &Key) -> bool {
     true
 }
 
-fn absolute(p: &str) -> PathBuf {
+pub fn absolute(p: &str) -> PathBuf {
     let p = Path::new(p);
     let p = if p.is_absolute() {
         p.to_path_buf()
@@ -570,6 +596,14 @@ pub fn lua_api(rt: &Runtime, adapters: &Rc<RefCell<Adapters>>) -> mlua::Result<(
             t.set("adapter", l.adapter.as_str())?;
             t.set("arg", l.arg.as_str())?;
             t.set("buffer", buf)?;
+            let items = lua.create_table()?;
+            for (id, text) in items_selected(&ed.borrow(), l) {
+                let it = lua.create_table()?;
+                it.set("id", id)?;
+                it.set("text", text)?;
+                items.push(it)?;
+            }
+            t.set("items", items)?;
             Ok(Some(t))
         })?,
     )?;
@@ -698,6 +732,12 @@ pub fn lua_api(rt: &Runtime, adapters: &Rc<RefCell<Adapters>>) -> mlua::Result<(
     orbit.set("fs", fs)?;
 
     orbit.set(
+        "which",
+        lua.create_function(|_, prog: String| {
+            Ok(crate::lsp::which(&prog).map(|p| p.display().to_string()))
+        })?,
+    )?;
+    orbit.set(
         "exec",
         lua.create_function(|lua, (argv, opts): (Vec<String>, Option<Table>)| {
             let (prog, rest) = argv
@@ -705,8 +745,22 @@ pub fn lua_api(rt: &Runtime, adapters: &Rc<RefCell<Adapters>>) -> mlua::Result<(
                 .ok_or_else(|| lua_err("exec: empty command"))?;
             let mut cmd = std::process::Command::new(prog);
             cmd.args(rest).stdin(std::process::Stdio::null());
-            if let Some(cwd) = opts.and_then(|o| o.get::<Option<String>>("cwd").ok().flatten()) {
-                cmd.current_dir(cwd);
+            let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Value>(k).ok());
+            if let Some(Value::String(cwd)) = get("cwd") {
+                cmd.current_dir(cwd.to_str()?.to_string());
+            }
+            // `detach = true`: start it and return now (a previewer window)
+            if matches!(get("detach"), Some(Value::Boolean(true))) {
+                let mut child = cmd
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map_err(|e| lua_err(format!("{prog}: {e}")))?;
+                // reaped when it exits
+                std::thread::spawn(move || child.wait());
+                let t = lua.create_table()?;
+                t.set("code", 0)?;
+                return Ok(t);
             }
             let out = cmd.output().map_err(|e| lua_err(format!("{prog}: {e}")))?;
             let t = lua.create_table()?;

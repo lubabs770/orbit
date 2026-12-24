@@ -388,3 +388,77 @@ fn columns_are_chosen_in_lua() {
         "{det:?}"
     );
 }
+
+/// Only Orbit's own preview window: the desktop ones open real windows.
+fn in_orbit_previews_only(a: &App) {
+    a.rt.exec(
+        "orbit.dired.previewers = { orbit.dired.previewers[#orbit.dired.previewers] }",
+        "=test",
+    )
+    .unwrap();
+}
+
+#[test]
+fn space_space_previews_a_file_in_a_window_and_esc_closes_it() {
+    let (a, d) = (app(), temp());
+    std::fs::write(d.join("a.txt"), "first line\nsecond\n").unwrap();
+    open_dir(&a, &d);
+    in_orbit_previews_only(&a);
+    let listing = a.rt.editor.borrow().focus;
+    let buffers = a.rt.editor.borrow().buffers.len();
+    feed(&a, "j<space><space>");
+    {
+        let ed = a.rt.editor.borrow();
+        assert_eq!(ed.buffer().kind.as_deref(), Some("preview"), "{}", msg(&a));
+        assert_eq!(ed.text().to_string(), "first line\nsecond\n");
+        assert!(!ed.layout.tiled_views().contains(&ed.focus), "in a float");
+        assert!(!ed.buffer().unsaved(), "nothing for :q to ask about");
+    }
+    feed(&a, "<esc>");
+    let ed = a.rt.editor.borrow();
+    assert_eq!(ed.focus, listing, "back in the folder");
+    assert_eq!(ed.buffers.len(), buffers, "the preview buffer is gone");
+}
+
+#[test]
+fn previewing_a_folder_lists_it_and_space_space_again_closes() {
+    let (a, d) = (app(), temp());
+    std::fs::write(d.join("sub/inner.rs"), "fn main() {}\n").unwrap();
+    open_dir(&a, &d);
+    in_orbit_previews_only(&a);
+    feed(&a, "<space><space>");
+    assert_eq!(text(&a), "inner.rs\n");
+    feed(&a, "<space><space>");
+    assert_eq!(
+        a.rt.editor.borrow().buffer().kind.as_deref(),
+        Some("adapter")
+    );
+}
+
+#[test]
+fn preview_gets_every_selected_line_primary_first() {
+    let (a, d) = (app(), temp());
+    open_dir(&a, &d);
+    a.rt.exec(
+        "orbit.dired.previewers = { { available = function() return true end, \
+           run = function(p) seen = p return true end } }",
+        "=test",
+    )
+    .unwrap();
+    feed(&a, "jxx<space><space>"); // a.txt and b.txt
+    let seen: Vec<String> = a.rt.lua.load("seen").eval().unwrap();
+    assert_eq!(
+        seen,
+        vec![
+            d.join("a.txt").display().to_string(),
+            d.join("b.txt").display().to_string()
+        ]
+    );
+}
+
+#[test]
+fn preview_outside_a_folder_says_where_it_works() {
+    let a = app();
+    feed(&a, "<space><space>");
+    assert!(msg(&a).contains("folder listing"), "{}", msg(&a));
+}

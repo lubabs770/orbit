@@ -6,6 +6,15 @@
 --   <ret>  open the file or folder under the cursor
 --   -      go up (from a file: open its folder)
 --   (      show or hide the details (permissions, owner, size, dates)
+--   <space><space>  preview what's under the cursor (or every selected line)
+--
+-- Previews use the first previewer in orbit.dired.previewers that is
+-- there and works: Quick Look (macOS), GNOME's Sushi (Linux), QuickLook
+-- (Windows), then Orbit's own window (anywhere, over SSH too). Reorder,
+-- drop or add your own:
+--   table.insert(orbit.dired.previewers, 1, { name = "mine",
+--     available = function() return orbit.which("mine") ~= nil end,
+--     run = function(paths) orbit.exec({ "mine", paths[1] }, { detach = true }) return true end })
 --
 -- Details are drawn beside the names, never part of the text, so editing
 -- still only renames. Change them in your init.lua:
@@ -162,3 +171,85 @@ orbit.command.define("files.parent", function()
 end, { desc = "open the folder of this file (in a folder: go up)" })
 
 orbit.keymap.set("normal", "-", "files.parent", { desc = "folder / up" })
+
+-- ---------------------------------------------------------------- preview
+
+local SSH = os.getenv("SSH_CONNECTION") or os.getenv("SSH_TTY")
+
+local function file_uri(path)
+  return "file://" .. (path:gsub("[^%w/%-%._~]", function(c)
+    return string.format("%%%02X", c:byte())
+  end))
+end
+
+local function ql_win()
+  local p = (os.getenv("LOCALAPPDATA") or "") .. "\\Programs\\QuickLook\\QuickLook.exe"
+  return orbit.fs.exists(p) and p or orbit.which("QuickLook")
+end
+
+orbit.dired.previewers = orbit.dired.previewers or {
+  { name = "quicklook", -- macOS: Finder's panel; it pages through them all
+    available = function() return jit.os == "OSX" and not SSH and orbit.which("qlmanage") end,
+    run = function(paths)
+      orbit.exec({ "qlmanage", "-p", unpack(paths) }, { detach = true })
+      return true
+    end },
+  { name = "sushi", -- GNOME: what Files shows on Space; fails if it isn't installed
+    available = function()
+      return jit.os == "Linux" and not SSH and os.getenv("DBUS_SESSION_BUS_ADDRESS")
+        and orbit.which("gdbus")
+    end,
+    run = function(paths)
+      -- ponytail: waits for D-Bus's answer (Sushi answers at once)
+      return orbit.exec({ "gdbus", "call", "--session",
+        "--dest", "org.gnome.NautilusPreviewer",
+        "--object-path", "/org/gnome/NautilusPreviewer",
+        "--method", "org.gnome.NautilusPreviewer.ShowFile",
+        file_uri(paths[1]), "0", "false" }).code == 0
+    end },
+  { name = "quicklook-windows", -- the QuickLook app (QL-Win)
+    available = function() return jit.os == "Windows" and ql_win() end,
+    run = function(paths)
+      orbit.exec({ ql_win(), paths[1] }, { detach = true })
+      return true
+    end },
+  { name = "orbit", -- a window in Orbit: works everywhere
+    available = function() return true end,
+    run = function(paths)
+      orbit.command.run("preview.show", { paths[1] })
+      return true
+    end },
+}
+
+orbit.command.define("files.preview", function()
+  if orbit.buffer.current():kind() == "preview" then
+    orbit.command.run("preview.close")
+    return
+  end
+  local cur = orbit.adapter.current()
+  if not (cur and cur.adapter == "dir") then
+    orbit.message("preview: works in a folder listing (- opens one)", "error")
+    return
+  end
+  local paths = {}
+  for _, it in ipairs(cur.items) do
+    local p = join(cur.arg, bare(it.id))
+    if orbit.fs.exists(p) then paths[#paths + 1] = p end
+  end
+  if #paths == 0 then
+    orbit.message("preview: nothing there (:w new names first)", "error")
+    return
+  end
+  for _, pv in ipairs(orbit.dired.previewers) do
+    local ok, there = pcall(pv.available)
+    if ok and there then
+      local ran, shown = pcall(pv.run, paths)
+      if ran and shown then return end
+    end
+  end
+  orbit.message("preview: no previewer worked", "error")
+end, { desc = "preview the file under the cursor, as Finder's Space does" })
+
+for _, mode in ipairs({ "normal", "select" }) do
+  orbit.keymap.set(mode, "<space><space>", "files.preview", { desc = "preview" })
+end
