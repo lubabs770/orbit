@@ -124,6 +124,11 @@ orbit.adapter.define("dir", {
   end,
   keys = {
     ["("] = function(ctx)
+      -- relisting would need the edits applied first
+      if orbit.buffer.current():modified() then
+        orbit.message("details: :w or u your edits first")
+        return
+      end
       orbit.dired.details = not orbit.dired.details
       orbit.adapter.open("dir", ctx.arg, ctx.item and ctx.item.id)
     end,
