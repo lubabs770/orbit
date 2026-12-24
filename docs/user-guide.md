@@ -396,6 +396,15 @@ ending in `/`.
 | `<ret>` | (no `:w`) opens the file or folder under the cursor |
 | `-` | (no `:w`) goes up a folder |
 | `(` | (no `:w`) shows or hides the details |
+| `<space><space>` | previews the file under the cursor, or every selected line, as Finder's Space does |
+
+**Previews** use the first of these that is there: Quick Look on macOS,
+GNOME's Sushi on Linux, the QuickLook app on Windows, and otherwise a
+window in Orbit (over SSH too) showing a text file's start, a folder's
+names, or what a picture is. `Esc`, `q` or `<space><space>` closes that
+window. Reorder or add previewers with `orbit.dired.previewers` (see
+`runtime/lua/dired.lua`); keep only the last entry to always use Orbit's
+window.
 
 Each name has dimmed details beside it: permissions, owner, size, created
 and modified (`Dec 24 14:05`, or `Dec 24  2025` when older than six

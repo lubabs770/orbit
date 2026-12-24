@@ -179,7 +179,8 @@ orbit.adapter.define("words", {
   keys = { ["<ret>"] = function(ctx) orbit.message(ctx.item.id) end },  -- normal mode
 })
 orbit.adapter.open("words", "arg", "2")   -- adapter, arg, item id to put the cursor on
-orbit.adapter.current()                    -- {adapter=, arg=, buffer=} or nil
+orbit.adapter.current()                    -- {adapter=, arg=, buffer=, items={ {id=, text=} }} or nil
+                                           --   items: every selected line's, the primary's first
 orbit.adapters                             -- every defined adapter, by name
 ```
 `:w` lists again after `apply`, so the buffer shows what is really there.
@@ -194,9 +195,12 @@ orbit.fs.rename(from, to)   -- makes to's folder; refuses an existing to
 orbit.fs.trash(path)        -- system trash; an error (nothing deleted) if it can't
 orbit.fs.mkdir(path)  orbit.fs.touch(path)  orbit.fs.is_dir(path)  orbit.fs.exists(path)
 orbit.exec({ "git", "status" }, { cwd = dir })  -- waits: {code=, stdout=, stderr=}
+orbit.exec({ "qlmanage", "-p", f }, { detach = true })  -- starts it, returns {code=0, pid=} at once
+orbit.which("rg")           -- the program's path on PATH, or nil
 ```
 Commands: `adapter.open`, `adapter.apply`, `adapter.refresh`,
-`adapter.confirm`, `files.parent`, `git.branches`.
+`adapter.confirm`, `files.parent`, `files.preview`, `preview.show <path>`,
+`preview.close`, `git.branches`.
 
 ## AI
 ```lua
