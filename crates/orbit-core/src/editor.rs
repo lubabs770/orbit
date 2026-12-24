@@ -546,6 +546,9 @@ pub struct Editor {
     pub count: Option<usize>,
     /// A command waiting for the next typed character (`r`, `f`, `t`…).
     pub await_char: Option<String>,
+    /// The display column each cursor wants after `j`/`k`, and where those
+    /// cursors ended up: kept while they haven't moved since.
+    pub sticky_cols: Option<(Vec<usize>, Vec<usize>)>,
     pub prompt: Option<Prompt>,
     /// Completion list, hover or signature help at the cursor.
     pub popup: Option<crate::diagnostics::Popup>,
@@ -594,6 +597,7 @@ impl Editor {
             pending_keys: Vec::new(),
             count: None,
             await_char: None,
+            sticky_cols: None,
             prompt: None,
             events: Vec::new(),
             popup: None,
@@ -831,10 +835,16 @@ impl Editor {
         // process and agent transcripts keep no undo history
         let record = record && !buf.transcript();
         if changed {
+            let folds_before = buf.fold_marks();
             let spans = txn.changes.edits(&buf.text);
             let inverse = txn.changes.invert(&buf.text);
             txn.changes.apply(&mut buf.text);
             buf.marks.map(&txn.changes);
+            if let Some(f) = buf.history.take_fold_restore() {
+                for (id, s, e) in f {
+                    buf.marks.set(id, s, e);
+                }
+            }
             if let Some(syn) = &mut buf.syntax {
                 syn.update(&buf.text, &spans);
             }
@@ -846,12 +856,11 @@ impl Editor {
             }
             if record {
                 let after = self.views[&view].selection.clone();
-                self.buffers.get_mut(&buf_id).unwrap().history.record(
-                    txn.changes,
-                    inverse,
-                    Some(before),
-                    Some(after),
-                );
+                let buf = self.buffers.get_mut(&buf_id).unwrap();
+                buf.history
+                    .record(txn.changes, inverse, Some(before), Some(after));
+                let folds_after = buf.fold_marks();
+                buf.history.note_folds(folds_before, folds_after);
             }
             let buf = self.buffers.get_mut(&buf_id).unwrap();
             // modified exactly when away from the saved revision
@@ -1400,6 +1409,9 @@ impl Editor {
         }
         prompt.input = next.map_or_else(|| prompt.draft.clone(), |i| h[i].clone());
         prompt.hist = next;
+        // completions were for the text just replaced
+        prompt.matches.clear();
+        prompt.match_index = None;
         Dispatch::Handled
     }
 

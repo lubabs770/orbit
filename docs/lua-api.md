@@ -51,7 +51,9 @@ orbit.keymap.del("normal", "<space>h")
 Notation: plain characters, `<space> <ret> <esc> <tab> <bs> <del> <lt> <gt>
 <left> <right> <up> <down> <home> <end> <pgup> <pgdn> <F1>`, and modifiers
 `<C-x> <A-x> <S-x>`. Modes: `"normal" "insert" "select"`, or your own
-after `orbit.mode.define(name)`.
+after `orbit.mode.define(name)`. Once your config has loaded, a key bound to
+a command or mode that doesn't exist is reported as an error (and by
+`orbit --health`); defining it later in the same config is fine.
 
 ## Events
 ```lua

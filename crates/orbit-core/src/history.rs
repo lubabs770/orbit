@@ -20,7 +20,14 @@ struct Revision {
     /// From this revision back to the parent; carries the selection before.
     inverse: Transaction,
     at: Instant,
+    /// Where the folds were before and after: undo and redo put them back
+    /// (mapping alone can't tell text put back at a fold's first line from
+    /// text put back just above it).
+    folds: (FoldMarks, FoldMarks),
 }
+
+/// (mark, start, end) of each fold.
+pub type FoldMarks = Vec<(u64, usize, usize)>;
 
 #[derive(Debug, Clone)]
 struct Pending {
@@ -28,6 +35,7 @@ struct Pending {
     inverse: ChangeSet,
     before: Option<Selection>,
     after: Option<Selection>,
+    folds: Option<(FoldMarks, FoldMarks)>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +50,8 @@ pub struct History {
     saved: usize,
     /// Saved mid-group: the save covers the pending changes.
     save_after_flush: bool,
+    /// Fold positions for the editor to restore after an undo or redo.
+    restore: Option<FoldMarks>,
 }
 
 impl Default for History {
@@ -57,12 +67,14 @@ impl Default for History {
                 forward: empty.clone(),
                 inverse: empty,
                 at: Instant::now(),
+                folds: Default::default(),
             }],
             current: 0,
             depth: 0,
             pending: None,
             saved: 0,
             save_after_flush: false,
+            restore: None,
         }
     }
 }
@@ -77,6 +89,7 @@ impl History {
             forward,
             inverse,
             at: Instant::now(),
+            folds: Default::default(),
         });
         self.revisions[self.current].last_child = Some(id);
         self.current = id;
@@ -117,12 +130,14 @@ impl History {
                 inverse,
                 before,
                 after,
+                folds: None,
             },
             Some(p) => Pending {
                 forward: p.forward.compose(forward),
                 inverse: inverse.compose(p.inverse),
                 before: p.before.or(before),
                 after: after.or(p.after),
+                folds: p.folds,
             },
         });
     }
@@ -138,6 +153,25 @@ impl History {
         }
     }
 
+    /// Where folds were before and after the change just recorded (call
+    /// right after [`record`](Self::record) with a non-empty change).
+    pub fn note_folds(&mut self, before: FoldMarks, after: FoldMarks) {
+        if before.is_empty() && after.is_empty() {
+            return;
+        }
+        if let Some(p) = &mut self.pending {
+            let first = p.folds.take().map_or(before, |f| f.0);
+            p.folds = Some((first, after));
+        } else if self.current > 0 {
+            self.revisions[self.current].folds = (before, after);
+        }
+    }
+
+    /// Fold positions to put back after the undo or redo just taken.
+    pub fn take_fold_restore(&mut self) -> Option<FoldMarks> {
+        self.restore.take()
+    }
+
     fn flush(&mut self) {
         if let Some(p) = self.pending.take() {
             self.commit(
@@ -150,6 +184,9 @@ impl History {
                     selection: p.before,
                 },
             );
+            if let Some(f) = p.folds {
+                self.revisions[self.current].folds = f;
+            }
         }
         if std::mem::take(&mut self.save_after_flush) {
             self.saved = self.current;
@@ -182,6 +219,7 @@ impl History {
         }
         let rev = &self.revisions[self.current];
         let txn = rev.inverse.clone();
+        self.restore = Some(rev.folds.0.clone());
         self.current = rev.parent;
         Some(txn)
     }
@@ -191,6 +229,7 @@ impl History {
         self.flush();
         let child = self.revisions[self.current].last_child?;
         self.current = child;
+        self.restore = Some(self.revisions[child].folds.1.clone());
         Some(self.revisions[child].forward.clone())
     }
 

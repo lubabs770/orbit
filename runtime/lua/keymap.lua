@@ -73,14 +73,17 @@ for keys, cmd in pairs(normal) do
 end
 set("select", "v", "mode.normal")
 
-group("normal", "<space>", "space")
-group("normal", "<space>w", "window")
-group("normal", "g", "goto")
-group("normal", "<C-w>", "window")
-group("normal", "]", "next")
-group("normal", "[", "previous")
-group("normal", "<space>g", "git")
-group("normal", "z", "fold")
+-- select mode has the same keys, so the same labels
+for _, mode in ipairs({ "normal", "select" }) do
+  group(mode, "<space>", "space")
+  group(mode, "<space>w", "window")
+  group(mode, "g", "goto")
+  group(mode, "<C-w>", "window")
+  group(mode, "]", "next")
+  group(mode, "[", "previous")
+  group(mode, "<space>g", "git")
+  group(mode, "z", "fold")
+end
 
 local insert = {
   ["<esc>"] = "mode.normal", ["<ret>"] = "insert.newline",

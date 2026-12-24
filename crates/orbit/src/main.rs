@@ -32,7 +32,28 @@ fn main() {
             palette: None,
         });
         match app {
-            Ok(app) => print!("{}", orbit::lsp::health(&app.rt)),
+            Ok(app) => {
+                // init.lua errors were messages for the editor: say them here
+                let errors: Vec<String> = app
+                    .rt
+                    .editor
+                    .borrow()
+                    .messages
+                    .iter()
+                    .filter(|m| m.level == orbit_core::editor::Level::Error)
+                    .map(|m| m.text.clone())
+                    .collect();
+                for e in &errors {
+                    println!("✗ config: {e}");
+                }
+                if !errors.is_empty() {
+                    println!();
+                }
+                print!("{}", orbit::lsp::health(&app.rt));
+                if !errors.is_empty() {
+                    std::process::exit(1);
+                }
+            }
             Err(e) => {
                 eprintln!("orbit: {e}");
                 std::process::exit(1);

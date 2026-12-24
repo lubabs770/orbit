@@ -293,28 +293,25 @@ pub fn move_horizontal(
     range.put_cursor(text, pos, extend)
 }
 
+/// Up or down `count` lines to display column `col` (tabs and wide
+/// characters counted as they're drawn), clamped to the line end.
 pub fn move_vertical(
     text: RopeSlice,
     range: Range,
     down: bool,
     count: usize,
     extend: bool,
+    col: usize,
+    tab: usize,
 ) -> Range {
-    // ponytail: no sticky column; add a per-range "preferred column" if it
-    // annoys (Helix keeps one).
-    let pos = range.cursor(text);
-    let line = text.char_to_line(pos);
-    let col = pos - text.line_to_char(line);
+    let line = text.char_to_line(range.cursor(text));
     let last = line_count(text).saturating_sub(1);
     let target = if down {
         (line + count).min(last)
     } else {
         line.saturating_sub(count)
     };
-    let start = text.line_to_char(target);
-    let end = line_end(text, target);
-    let new_pos = (start + col).min(end.max(start));
-    range.put_cursor(text, new_pos, extend)
+    range.put_cursor(text, char_at_col(text, target, col, tab), extend)
 }
 
 #[cfg(test)]
@@ -368,7 +365,7 @@ mod tests {
     fn vertical_clamps_column() {
         let r = Rope::from_str("hello\nhi\nworld");
         let s = r.slice(..);
-        let got = move_vertical(s, Range::new(4, 5), true, 1, false);
+        let got = move_vertical(s, Range::new(4, 5), true, 1, false, 4, 4);
         assert_eq!(got, Range::new(8, 9), "clamped onto the newline after 'hi'");
     }
 }

@@ -183,6 +183,30 @@ impl App {
                 let _ = rt.exec_file(&init);
             }
         }
+        // checked once everything is loaded: init.lua may bind a key
+        // before defining its command or mode
+        {
+            let mut ed = rt.editor.borrow_mut();
+            let bad: Vec<String> = ed
+                .keymaps
+                .bindings()
+                .into_iter()
+                .filter_map(|(mode, keys, cmd)| {
+                    if !ed.mode_exists(&mode) {
+                        Some(format!("keymap: {keys} is bound in unknown mode {mode:?}"))
+                    } else if ed.commands.get(&cmd).is_none() {
+                        Some(format!(
+                            "keymap: {keys} ({mode}) runs unknown command {cmd:?}"
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for b in bad {
+                ed.error(b);
+            }
+        }
         let app = App {
             rt,
             host,
@@ -866,7 +890,22 @@ fn run_host(
                 .iter()
                 .map(|m| format!("{}\n", m.text))
                 .collect();
-            let id = ed.new_buffer(orbit_core::Rope::from_str(&text), None);
+            // one *messages* buffer, refreshed each time
+            let found = ed
+                .buffers
+                .values()
+                .find(|b| b.title.as_deref() == Some("*messages*"))
+                .map(|b| b.id);
+            let id = found.unwrap_or_else(|| ed.new_buffer(orbit_core::Rope::new(), None));
+            let b = ed.buffers.get_mut(&id).expect("exists");
+            b.text = orbit_core::Rope::from_str(&text);
+            b.title = Some("*messages*".into());
+            // not unsaved work: :q doesn't ask about it
+            b.kind = Some("output".into());
+            b.history = Default::default();
+            b.modified = false;
+            b.folds.clear();
+            b.version += 1;
             ed.show_buffer(id);
             let len = ed.text().len_chars();
             ed.set_selection(Selection::single(

@@ -709,3 +709,78 @@ fn soft_wrap_scrolls_by_rows_so_the_cursor_shows() {
     ed.ensure_cursor_visible(view, area);
     assert_eq!(ed.views[&view].scroll.0, 0);
 }
+
+#[test]
+fn search_in_select_mode_extends_the_selection() {
+    let mut ed = editor("#[x|]# dog cat dog\n");
+    feed(&mut ed, "v/dog<ret>");
+    assert_eq!(state(&ed), "#[x dog|]# cat dog\n");
+    feed(&mut ed, "n");
+    assert_eq!(state(&ed), "#[x dog cat dog|]#\n");
+    // normal mode still jumps
+    let mut ed = editor("#[c|]#at dog cat\n");
+    feed(&mut ed, "/dog<ret>");
+    assert_eq!(state(&ed), "cat #[dog|]# cat\n");
+}
+
+#[test]
+fn delete_and_yank_end_select_mode() {
+    let mut ed = editor("#[a|]#bc\n");
+    feed(&mut ed, "vly");
+    assert_eq!(ed.mode, orbit_core::Mode::Normal);
+    feed(&mut ed, "vd");
+    assert_eq!(ed.mode, orbit_core::Mode::Normal);
+}
+
+#[test]
+fn recalling_history_drops_the_old_completions() {
+    let mut ed = editor("#[a|]#\nb\nc\n");
+    feed(&mut ed, ":3<ret>:file.<tab><A-p>");
+    let p = ed.prompt.as_ref().unwrap();
+    assert_eq!(p.input, "3");
+    assert!(p.matches.is_empty());
+    feed(&mut ed, "<tab>");
+    assert_eq!(
+        ed.prompt.as_ref().unwrap().input,
+        "3",
+        "not the old list's next entry"
+    );
+}
+
+#[test]
+fn up_and_down_keep_the_screen_column() {
+    // 漢 is two cells wide: after `ll` the cursor is at screen column 4
+    let mut ed = editor("#[漢|]#漢漢x\nabcdefghi\n");
+    feed(&mut ed, "llj");
+    assert_eq!(state(&ed), "漢漢漢x\nabcd#[e|]#fghi\n");
+    // a tab is four columns wide
+    let mut ed = editor("\t#[x|]#\nabcdefgh\n");
+    feed(&mut ed, "j");
+    assert_eq!(state(&ed), "\tx\nabcd#[e|]#fgh\n");
+    // the column survives a short line in between
+    let mut ed = editor("abcde#[f|]#\nab\nabcdefgh\n");
+    feed(&mut ed, "jj");
+    assert_eq!(state(&ed), "abcdef\nab\nabcde#[f|]#gh\n");
+}
+
+#[test]
+fn undo_puts_a_fold_back_where_it_was() {
+    let text: String = (1..=20).map(|n| format!("line {n} text\n")).collect();
+    let mut ed = editor(&format!("#[{}|]#{}", &text[..1], &text[1..]));
+    feed(&mut ed, ":3<ret>xxxxxzf");
+    assert_eq!(ed.buffer().fold_lines(), vec![(2, 6, true)]);
+    feed(&mut ed, ":3<ret>xd");
+    feed(&mut ed, "u");
+    assert_eq!(
+        ed.buffer().fold_lines(),
+        vec![(2, 6, true)],
+        "back on line 3"
+    );
+    feed(&mut ed, "U");
+    feed(&mut ed, "u");
+    assert_eq!(
+        ed.buffer().fold_lines(),
+        vec![(2, 6, true)],
+        "after redo and undo again"
+    );
+}

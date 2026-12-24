@@ -193,7 +193,14 @@ pub fn draw(buf: &mut Buffer, area: Rect, f: &Frame) -> DrawInfo {
         }
     }
 
-    let edit = Rect::new(area.x, area.y, area.width, edit_h);
+    // `buffer_tabs`: a row of buffer names on top, the current one marked
+    let mut top = area.y;
+    if ed.options.buffer_tabs && edit_h > 2 {
+        draw_tabs(buf, Rect::new(area.x, area.y, area.width, 1), ed, base);
+        top += 1;
+        edit_h -= 1;
+    }
+    let edit = Rect::new(area.x, top, area.width, edit_h);
     let core_rect = orbit_core::Rect {
         x: edit.x,
         y: edit.y,
@@ -327,6 +334,59 @@ fn diag_style(th: &Theme, sev: orbit_core::diagnostics::Severity) -> Style {
 }
 
 /// The popup below the cursor (or above it), kept inside `edit`.
+/// The `buffer_tabs` row: every buffer in `:bn` order, scrolled so the
+/// current one shows.
+fn draw_tabs(buf: &mut Buffer, r: Rect, ed: &orbit_core::Editor, base: Style) {
+    let th = &ed.theme;
+    let bg = base.patch(style(
+        th.try_get("ui.bufferline.background")
+            .unwrap_or(th.get("ui.statusline")),
+    ));
+    let tab = base.patch(style(
+        th.try_get("ui.bufferline")
+            .unwrap_or(th.get("ui.statusline")),
+    ));
+    let active = base.patch(style(
+        th.try_get("ui.bufferline.active")
+            .unwrap_or(th.get("ui.statusline")),
+    ));
+    let active = if th.try_get("ui.bufferline.active").is_none() {
+        active.add_modifier(Modifier::REVERSED)
+    } else {
+        active
+    };
+    fill(buf, r, bg);
+    let cur = ed.view().buffer;
+    let labels: Vec<(String, bool)> = ed
+        .buffers
+        .values()
+        .map(|b| {
+            let name = b.title.clone().unwrap_or_else(|| b.name());
+            let name = name
+                .rsplit(['/', '\\'])
+                .find(|s| !s.is_empty())
+                .unwrap_or(&name)
+                .to_string();
+            let dirty = if b.unsaved() { " [+]" } else { "" };
+            (format!(" {name}{dirty} "), b.id == cur)
+        })
+        .collect();
+    // drop tabs from the left until the current one fits
+    let width = |l: &[(String, bool)]| l.iter().map(|(t, _)| t.width() as u16).sum::<u16>();
+    let at = labels.iter().position(|(_, a)| *a).unwrap_or(0);
+    let mut skip = 0;
+    while skip < at && width(&labels[skip..=at]) > r.width {
+        skip += 1;
+    }
+    let mut x = r.x;
+    for (t, a) in &labels[skip..] {
+        if x >= r.x + r.width {
+            break;
+        }
+        x = text(buf, x, r.y, r.x + r.width, t, if *a { active } else { tab });
+    }
+}
+
 /// A buffer's `line_details` laid out as columns before the text.
 struct Details<'a> {
     rows: HashMap<usize, &'a [String]>,
@@ -1334,6 +1394,37 @@ mod tests {
         assert_eq!(wrap("aa bb cc", 5), vec!["aa bb", "cc"]);
         assert_eq!(wrap("abcdefgh", 3), vec!["abc", "def", "gh"]);
         assert_eq!(wrap("", 3), vec![""]);
+    }
+
+    #[test]
+    fn buffer_tabs_show_every_buffer_on_top() {
+        let mut ed = orbit_core::testing::editor("#[a|]#aa\n");
+        ed.options.buffer_tabs = true;
+        let b = ed.new_buffer(orbit_core::Rope::from_str("bbb\n"), None);
+        ed.buffers.get_mut(&b).unwrap().title = Some("second".into());
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 6));
+        let f = Frame {
+            editor: &ed,
+            statusline: (vec![], vec![]),
+            which_key: None,
+            picker: None,
+            trail: None,
+            now: std::time::Instant::now(),
+        };
+        let area = buf.area;
+        let info = draw(&mut buf, area, &f);
+        let row = |y: u16| {
+            (0..40)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+        };
+        assert!(row(0).contains("second"), "{}", row(0));
+        assert!(
+            row(1).contains("aaa"),
+            "text starts below the tabs: {}",
+            row(1)
+        );
+        assert_eq!(info.windows.y, 1);
     }
 
     #[test]
