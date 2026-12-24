@@ -27,6 +27,14 @@ impl Buffer {
         Some(mark)
     }
 
+    /// Where each fold's mark is now, for undo to put back.
+    pub fn fold_marks(&self) -> crate::history::FoldMarks {
+        self.folds
+            .iter()
+            .filter_map(|f| self.marks.get(f.mark).map(|(s, e)| (f.mark, s, e)))
+            .collect()
+    }
+
     /// (first, last, closed) of every fold still spanning two lines or
     /// more, outermost first.
     pub fn fold_lines(&self) -> Vec<(usize, usize, bool)> {

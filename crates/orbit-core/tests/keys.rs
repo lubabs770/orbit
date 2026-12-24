@@ -758,3 +758,17 @@ fn up_and_down_keep_the_screen_column() {
     feed(&mut ed, "jj");
     assert_eq!(state(&ed), "abcdef\nab\nabcde#[f|]#gh\n");
 }
+
+#[test]
+fn undo_puts_a_fold_back_where_it_was() {
+    let text: String = (1..=20).map(|n| format!("line {n} text\n")).collect();
+    let mut ed = editor(&format!("#[{}|]#{}", &text[..1], &text[1..]));
+    feed(&mut ed, ":3<ret>xxxxxzf");
+    assert_eq!(ed.buffer().fold_lines(), vec![(2, 6, true)]);
+    feed(&mut ed, ":3<ret>xd");
+    feed(&mut ed, "u");
+    assert_eq!(ed.buffer().fold_lines(), vec![(2, 6, true)], "back on line 3");
+    feed(&mut ed, "U");
+    feed(&mut ed, "u");
+    assert_eq!(ed.buffer().fold_lines(), vec![(2, 6, true)], "after redo and undo again");
+}

@@ -835,10 +835,16 @@ impl Editor {
         // process and agent transcripts keep no undo history
         let record = record && !buf.transcript();
         if changed {
+            let folds_before = buf.fold_marks();
             let spans = txn.changes.edits(&buf.text);
             let inverse = txn.changes.invert(&buf.text);
             txn.changes.apply(&mut buf.text);
             buf.marks.map(&txn.changes);
+            if let Some(f) = buf.history.take_fold_restore() {
+                for (id, s, e) in f {
+                    buf.marks.set(id, s, e);
+                }
+            }
             if let Some(syn) = &mut buf.syntax {
                 syn.update(&buf.text, &spans);
             }
@@ -850,12 +856,11 @@ impl Editor {
             }
             if record {
                 let after = self.views[&view].selection.clone();
-                self.buffers.get_mut(&buf_id).unwrap().history.record(
-                    txn.changes,
-                    inverse,
-                    Some(before),
-                    Some(after),
-                );
+                let buf = self.buffers.get_mut(&buf_id).unwrap();
+                buf.history
+                    .record(txn.changes, inverse, Some(before), Some(after));
+                let folds_after = buf.fold_marks();
+                buf.history.note_folds(folds_before, folds_after);
             }
             let buf = self.buffers.get_mut(&buf_id).unwrap();
             // modified exactly when away from the saved revision
