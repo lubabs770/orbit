@@ -165,10 +165,10 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
     }),
     ("search.forward", "search", |e, a| search(e, a)),
     ("search.next", "next search match", |e, _| {
-        search_step(e, true)
+        repeat(e, 0, |e| search_step(e, true))
     }),
     ("search.prev", "previous search match", |e, _| {
-        search_step(e, false)
+        repeat(e, 0, |e| search_step(e, false))
     }),
     ("edit.delete", "delete selection", |e, _| delete(e)),
     ("edit.change", "change selection", |e, _| change(e)),
@@ -177,8 +177,12 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
         e.info(format!("yanked {n} selection(s)"));
         Ok(())
     }),
-    ("edit.paste_after", "paste after", |e, _| paste(e, true)),
-    ("edit.paste_before", "paste before", |e, _| paste(e, false)),
+    ("edit.paste_after", "paste after", |e, _| {
+        repeat(e, 0, |e| paste(e, true))
+    }),
+    ("edit.paste_before", "paste before", |e, _| {
+        repeat(e, 0, |e| paste(e, false))
+    }),
     ("edit.replace", "replace with char", |e, a| replace(e, a)),
     ("edit.toggle_case", "toggle case", |e, _| {
         map_selected_text(e, |s| {
@@ -199,9 +203,14 @@ const COMMANDS: &[(&str, &str, NativeFn)] = &[
     ("edit.open_above", "open line above", |e, _| {
         open_line(e, false)
     }),
-    ("edit.indent", "indent", |e, _| indent(e, true)),
-    ("edit.unindent", "unindent", |e, _| indent(e, false)),
-    ("edit.join", "join lines", |e, _| join(e)),
+    ("edit.indent", "indent", |e, _| {
+        repeat(e, 0, |e| indent(e, true))
+    }),
+    ("edit.unindent", "unindent", |e, _| {
+        repeat(e, 0, |e| indent(e, false))
+    }),
+    // `4J` joins four lines: three joins
+    ("edit.join", "join lines", |e, _| repeat(e, 1, join)),
     ("edit.undo", "undo", |e, _| {
         let n = e.take_count();
         for _ in 0..n {
@@ -870,6 +879,15 @@ fn delete(e: &mut Editor) -> R {
     Ok(())
 }
 
+/// Runs `f` as many times as the count says, less `fewer` (at least once).
+fn repeat(e: &mut Editor, fewer: usize, f: impl Fn(&mut Editor) -> R) -> R {
+    let n = e.take_count().saturating_sub(fewer).max(1);
+    for _ in 0..n {
+        f(e)?;
+    }
+    Ok(())
+}
+
 /// Deletes the selections and enters insert mode. Whole lines keep their
 /// line ending, so `xc` replaces a line instead of joining the next one.
 fn change(e: &mut Editor) -> R {
@@ -1159,7 +1177,14 @@ fn insert_newline(e: &mut Editor) -> R {
             let indent = line_indent(ts, ts.char_to_line(*p));
             let col = p - ts.line_to_char(ts.char_to_line(*p));
             let indent: String = indent.chars().take(col).collect();
-            (*p, *p, Some(format!("\n{indent}")))
+            // Match the line's own ending so CRLF files stay CRLF.
+            let line = ts.line(ts.char_to_line(*p));
+            let nl = if line.len_chars() >= 2 && line.char(line.len_chars() - 2) == '\r' {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            (*p, *p, Some(format!("{nl}{indent}")))
         })
         .collect();
     let cs = ChangeSet::from_changes(t.len_chars(), changes);

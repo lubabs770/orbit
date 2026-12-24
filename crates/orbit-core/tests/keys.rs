@@ -633,3 +633,27 @@ fn caret_and_dollar_match_at_every_line() {
     feed(&mut ed, "/^bar<ret>");
     assert_eq!(state(&ed), "a b\nfoo\n#[bar|]# foo\n");
 }
+
+#[test]
+fn counts_repeat_join_paste_search_and_indent() {
+    assert_eq!(text_after("#[a|]#\nb\nc\nd\ne\n", "4J"), "a b c d\ne\n");
+    assert_eq!(
+        text_after("#[o|]#ne\ntwo\n", "xy3p"),
+        "one\none\none\none\ntwo\n"
+    );
+    assert_eq!(
+        text_after("#[a|]#b\n", "2<gt>"),
+        format!("{}ab\n", " ".repeat(8))
+    );
+    let mut ed = editor("#[a|]#1 a2 a3 a4\n");
+    feed(&mut ed, "/a\\d<ret>3n");
+    assert_eq!(state(&ed), "#[a1|]# a2 a3 a4\n");
+}
+
+#[test]
+fn enter_in_a_crlf_file_types_crlf() {
+    assert_eq!(
+        text_after("#[o|]#ne\r\ntwo\r\n", "A<ret>new<esc>"),
+        "one\r\nnew\r\ntwo\r\n"
+    );
+}
