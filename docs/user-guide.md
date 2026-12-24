@@ -20,6 +20,13 @@ too; `:messages` shows the full history.
 Quit with `:q` (refuses if anything is unsaved), `:q!` to discard, `:wq` to
 save and quit.
 
+**On another machine.** `orbit ssh HOST [PATH]` opens Orbit on HOST through
+your own `ssh` (your keys, agent and `~/.ssh/config` apply). Orbit runs
+there, so the shell, git, language servers and `:term` are the host's. If
+HOST has no Orbit it asks, then installs it to `~/.local`. If HOST has no
+Orbit config, yours is copied there (up to 256 KB); one that exists is
+never touched. A different version on HOST is noted, then opened anyway.
+
 ## 2. Modes and the selection model
 
 | Mode | Enter with | What keys do |

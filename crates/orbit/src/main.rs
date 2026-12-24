@@ -13,6 +13,9 @@ fn main() {
     if let Some(mcp) = cli.mcp {
         std::process::exit(orbit::mcp::main(&mcp));
     }
+    if let Some(ssh) = cli.ssh {
+        std::process::exit(orbit::ssh::main(&ssh));
+    }
     if cli.help {
         println!("{}", orbit::cli::HELP);
         return;
