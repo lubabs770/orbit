@@ -61,8 +61,40 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-/// Copies `text`. Returns which method worked.
+/// In an SSH session: the clipboard tools here belong to the remote
+/// machine, not the one you sit at.
+pub fn over_ssh() -> bool {
+    std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some()
+}
+
+thread_local! {
+    /// What Orbit last copied over SSH, for `paste()`: the remote clipboard
+    /// never sees it, and your own can't be read back.
+    static LAST_COPY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn write_osc52_now(text: &str) -> Result<&'static str, String> {
+    let mut out = std::io::stdout();
+    out.write_all(osc52(text).as_bytes())
+        .map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    Ok("terminal (OSC 52)")
+}
+
+/// Copies `text`. Returns which method worked. Over SSH the terminal
+/// (OSC 52) goes first, so it reaches your machine's clipboard.
 pub fn copy(text: &str, write_osc52: bool) -> Result<&'static str, String> {
+    copy_with(text, write_osc52, over_ssh())
+}
+
+fn copy_with(text: &str, write_osc52: bool, ssh: bool) -> Result<&'static str, String> {
+    if ssh {
+        LAST_COPY.with(|l| *l.borrow_mut() = Some(text.to_string()));
+        if write_osc52 {
+            return write_osc52_now(text);
+        }
+        return Ok("orbit only (over SSH; OSC 52 off)");
+    }
     for tool in copy_tools() {
         let child = Command::new(tool[0])
             .args(&tool[1..])
@@ -80,16 +112,19 @@ pub fn copy(text: &str, write_osc52: bool) -> Result<&'static str, String> {
         }
     }
     if write_osc52 {
-        let mut out = std::io::stdout();
-        out.write_all(osc52(text).as_bytes())
-            .map_err(|e| e.to_string())?;
-        out.flush().map_err(|e| e.to_string())?;
-        return Ok("terminal (OSC 52)");
+        return write_osc52_now(text);
     }
     Err("no clipboard tool found".into())
 }
 
+/// Over SSH: what Orbit last copied (your own clipboard comes in through
+/// the terminal's paste, Cmd-V / Ctrl-Shift-V).
 pub fn paste() -> Result<String, String> {
+    if over_ssh() {
+        return LAST_COPY
+            .with(|l| l.borrow().clone())
+            .ok_or_else(|| "over SSH: paste with your terminal (Cmd-V / Ctrl-Shift-V)".into());
+    }
     for tool in paste_tools() {
         if let Ok(out) = Command::new(tool[0])
             .args(&tool[1..])
@@ -112,6 +147,19 @@ pub fn paste() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn over_ssh_copy_skips_the_remote_tools() {
+        // write_osc52 false: tests never write escape codes
+        assert_eq!(
+            copy_with("hi", false, true).unwrap(),
+            "orbit only (over SSH; OSC 52 off)"
+        );
+        assert_eq!(
+            LAST_COPY.with(|l| l.borrow().clone()).as_deref(),
+            Some("hi")
+        );
+    }
 
     #[test]
     fn base64_matches_rfc4648() {
